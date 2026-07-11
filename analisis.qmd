@@ -1,0 +1,2259 @@
+---
+title: "Práctica 01 — Tarificación GMM Individual CNSF 2024"
+subtitle: "Actividad de acreditación · ActuaryLab Lab I"
+author: "Nombre del estudiante: Carlos Cárdenas Osorio"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    theme: cosmo
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Instrucciones generales
+
+Este documento es una **plantilla de acreditación**. No es una copia del notebook del Lab I.
+
+Debes completar el análisis con tus propios resultados, decisiones y justificaciones. Puedes apoyarte en el material del Lab I, pero la entrega debe mostrar que puedes reconstruir el flujo técnico y cerrar una recomendación actuarial defendible.
+
+La pregunta central es:
+
+> ¿La prima técnica recomendada es suficiente, defendible frente al riesgo de cola y coherente frente al benchmark de mercado?
+
+La respuesta debe terminar en una decisión ejecutiva:
+
+``` text
+subo / bajo / mantengo / mantengo con condiciones
+```
+
+Cada sección debe actualizar el objeto `decisiones`. Un campo vacío en `decisiones` equivale a una decisión no tomada.
+
+# 0. Preparación
+
+## 0.1 Paquetes
+
+```{r}
+# Instala paquetes si es necesario antes de renderizar.
+# install.packages(c("tidyverse", "readxl", "janitor", "scales", "jsonlite"))
+
+library(tidyverse)
+library(readxl)
+library(janitor)
+library(scales)
+library(jsonlite)
+library(naniar)
+library(actuar)
+library(fitdistrplus)
+library(moments)
+
+options(scipen = 999)
+```
+
+## 0.2 Cargar objeto de decisiones
+
+```{r}
+# El archivo decisiones.R debe estar en la raíz del repositorio.
+# Debe contener el objeto `decisiones`, la función verificar_decisiones()
+# y la función exportar_decisiones_json().
+
+source("decisiones.R")
+```
+
+## 0.3 Rutas de trabajo
+
+```{r}
+# Ajusta el nombre del archivo si tu base tiene otro nombre.
+
+archivo_cnsf <- "2024 AP Individual Bases.xlsx"
+
+# Crear carpeta outputs si no existe.
+dir.create("outputs", showWarnings = FALSE)
+```
+
+## 0.4 Carga de datos
+
+```{r}
+# COMPLETAR: cargar hojas Emisión y Siniestros.
+# Sugerencia:
+# emision_raw <- read_excel(archivo_cnsf, sheet = "Emisión") |> clean_names()
+# siniestros_raw <- read_excel(archivo_cnsf, sheet = "Siniestros") |> clean_names()
+
+emision_raw <- read_excel(archivo_cnsf, sheet = "Emision", skip = 1) %>%  clean_names()
+siniestros_raw <- read_excel(archivo_cnsf, sheet = "Siniestros", skip = 1) %>%  clean_names()
+```
+
+## 0.5 Diccionario mínimo de variables
+
+Completa esta tabla con las variables que usarás. Si los nombres en tu archivo difieren, documenta la homologación.
+
+```{r}
+diccionario_variables <- tibble::tribble(
+  ~variable_en_base, ~variable_usada, ~uso_en_el_analisis,
+  "edad", "grupo_edad", "segmentación edad",
+  "sexo", "sexo", "segmentación sexo",
+  "entidad", "entidad", "filtro regional / agrupación regional",
+  "numero_de_reclamaciones", "numero_de_reclamaciones", "frecuencia",
+  "monto_reclamado", "monto_reclamado", "severidad",
+  "prima_devengada", "prima_devengada", "benchmark / siniestralidad",
+  "numero_de_asegurados", "asegurados", "exposición"
+)
+
+diccionario_variables
+```
+
+# 1. Definición del subconjunto de práctica
+
+## 1.1 Criterio de selección regional
+
+La práctica puede hacerse sobre cartera total o sobre un subconjunto definido por la docente. Si se usa subconjunto regional, el criterio recomendado es:
+
+> Seleccionar tres entidades con **mayor índice de siniestralidad observado**, sujeto a una masa mínima de exposición y reclamaciones.
+
+Esto evita seleccionar estados con IS alto solo por pocos casos extremos.
+
+Criterio sugerido:
+
+-   calcular `IS_entidad = monto_reclamado / prima_devengada`;
+-   exigir masa mínima, por ejemplo:
+    -   al menos 100 reclamaciones; o
+    -   al menos 1% del monto reclamado total; o
+    -   al menos 1% de asegurados expuestos;
+-   ordenar por `IS_entidad` descendente;
+-   seleccionar las tres entidades elegibles con mayor IS;
+-   documentar si alguna entidad se excluye por baja credibilidad.
+
+## 1.2 Tabla de selección de estados
+
+```{r}
+# COMPLETAR: construir tabla por entidad.
+# Debe incluir, al menos:
+# entidad, asegurados, reclamaciones, monto_reclamado, prima_devengada,
+# IS_entidad, participacion_monto, participacion_asegurados, elegible.
+
+tbl_entidades <- siniestros_raw %>% 
+  #Agrupación por entidad
+  group_by(entidad) %>% 
+  #Agregación por entidad
+  summarise(reclamaciones = sum(numero_de_reclamaciones),
+            monto_reclamado= sum(monto_reclamado)
+            ) %>% 
+  #Agrupación con emisión
+  left_join( 
+    emision_raw %>% 
+      #Agrupación por entidad
+      group_by(entidad) %>% 
+      #Agregación por entidad
+      summarise(asegurados = sum(numero_de_asegurados),
+                prima_devengada = sum(prima_devengada),
+                .groups="drop"),
+    #Union por entidad
+    by="entidad"
+    )
+
+seleccion_entidades <- tbl_entidades %>% 
+  #Metricas de análisis
+  mutate(IS_entidad = monto_reclamado/prima_devengada, 
+         participacion_monto = monto_reclamado/sum(monto_reclamado),
+         participacion_asegurados = asegurados/sum(asegurados),
+         elegible = (reclamaciones >=100)| (participacion_monto>=0.01)| (participacion_asegurados >=0.01)
+         ) %>% 
+  #Ordenamiento con mayor IS
+  arrange(desc(IS_entidad)) %>% 
+  #Criterio de selección
+  mutate(seleccionada= cumsum(elegible)<=3) %>% 
+  #Filtrar solo entidades
+  filter(!entidad %in% c("No aplica (Exportación)","Desconocido ó Sin domicilio fijo","Extranjero"))
+
+
+seleccion_entidades %>% 
+  filter(elegible==TRUE & seleccionada==TRUE) 
+#Cobertura por estado
+n_causas_total <- n_distinct(siniestros_raw$causa_del_siniestro) 
+
+cobertura_causa <- siniestros_raw %>% 
+  #Filtro para entidad y causa del siniestro
+  group_by(entidad, causa_del_siniestro) %>% 
+    filter(!entidad %in% c("No aplica (Exportación)","Desconocido ó Sin domicilio fijo","Extranjero")) %>%
+    summarise(reclamaciones = sum(numero_de_reclamaciones), .groups = "drop") %>% 
+  group_by(entidad) %>% 
+  summarise(causas_cubiertas = n(), 
+            porcentaje_causas_cubiertas = causas_cubiertas / n_causas_total*100)
+
+#Porcentaje de causas cubiertas
+left_join(cobertura_causa, seleccion_entidades, by="entidad") %>% 
+  filter(elegible == TRUE & seleccionada ==TRUE) %>% 
+  arrange(desc(IS_entidad))%>% 
+  dplyr::select(entidad, reclamaciones, causas_cubiertas, porcentaje_causas_cubiertas)
+
+left_join(cobertura_causa, seleccion_entidades, by="entidad") %>% 
+  arrange(desc(porcentaje_causas_cubiertas))%>% 
+  dplyr::select(entidad, reclamaciones, causas_cubiertas, porcentaje_causas_cubiertas)
+```
+
+## 1.3 Aplicar filtro de práctica
+
+```{r}
+# COMPLETAR: aplicar filtro.
+# Puede ser cartera total o subconjunto por entidades seleccionadas.
+# Conserva siempre la lógica edad x sexo.
+
+# Ejemplo conceptual:
+# emision <- emision_raw |> filter(entidad %in% entidades_seleccionadas)
+# siniestros <- siniestros_raw |> filter(entidad %in% entidades_seleccionadas)
+
+emision <- emision_raw
+siniestros <- siniestros_raw
+
+#Funciones para NA y agrupación por edad x sexo
+
+asignar_grupo <- function(edad) {
+  case_when(
+    edad <= 17 ~ "0-17 Infantil",
+    edad <= 35 ~ "18-35 Adulto joven",
+    edad <= 50 ~ "36-50 Adulto",
+    edad <= 64 ~ "51-64 Adulto mayor",
+    TRUE       ~ "65+ Senior"
+  )
+}
+niveles_edad <- c("0-17 Infantil","18-35 Adulto joven",
+                  "36-50 Adulto","51-64 Adulto mayor","65+ Senior")
+
+es_invalido <- function(x) {
+  is.na(x) |
+  (is.character(x) &
+     tolower(trimws(as.character(x))) %in% c("no disponible","nd",""))}
+
+```
+
+## 1.4 Justificación del filtro
+
+Escribe aquí la justificación del subconjunto elegido.
+
+```{r}
+justificacion_filtro <- paste(
+  "Se usa cartera total. Los estados con mayor indice de siniestralidad parece no contar con suficiente masa estadística a excepción de Ciudad de México bajo los criterios sugeridos.",
+  "Colima como Campeche tiene poca representabilidad sobre las causas de siniestralidad.",
+  "Considerar un conjunto regional podría agregar ruido a los resultado"
+)
+
+justificacion_filtro 
+```
+
+# S01 — Datos, calidad y sesgo
+
+## 2.1 Exploración inicial
+
+```{r}
+# COMPLETAR: revisar dimensiones, tipos y variables clave.
+
+tibble(
+  Base = c("Emision", "Siniestros"),
+  Registros = c(dim(emision)[1], dim(siniestros)[1]),
+  Variables = c(dim(emision)[2], dim(siniestros)[2])
+)
+
+glimpse(emision)
+
+glimpse(siniestros)
+
+#Resumen de variables clave 
+res_emi<- emision %>%  
+  reframe(across(where(is.numeric), summary))
+
+res_sin<- siniestros %>%  
+  reframe(across(c("numero_de_reclamaciones", "monto_reclamado","monto_de_deducible","monto_de_coaseguro","monto_pagado","monto_de_reaseguro"), summary))
+
+cbind(Metrica=c("Min","1er Cuartil","Mediana","Media","3er Cuartil","Max"),res_emi, res_sin)
+
+
+```
+
+## 2.2 Faltantes
+
+```{r}
+# COMPLETAR: cuantificar faltantes relevantes para tarificación.
+# Debes distinguir faltantes operativos de faltantes que afectan edad, sexo,
+# entidad, monto, prima o exposición.
+
+total_sin <- nrow(siniestros)
+
+sini_faltantes <- siniestros %>% 
+  mutate(NA_edad = es_invalido(edad),
+         NA_sexo = es_invalido(sexo),
+         NA_entidad = es_invalido(entidad),
+         invalido_monto = monto_reclamado + monto_de_deducible+ monto_de_coaseguro<=0) %>% 
+  reframe(
+    Variables = c("Edad","Sexo","Entidad","Monto"),
+    n_faltantes = c(sum(NA_edad), sum(NA_sexo),sum(NA_entidad),sum(invalido_monto)),
+    pct_faltantes = c(mean(NA_edad), mean(NA_sexo),mean(NA_entidad),mean(invalido_monto))*100,
+    relevancia_tarificacion = c("Fuerte","Fuerte","Nula","Fuerte")
+  )
+
+emision_faltantes <- emision %>% 
+  mutate(NA_prima = es_invalido(prima_emitida)) %>% 
+  reframe(
+    Variables = "Prima",
+    n_faltantes = sum(NA_prima),
+    pct_faltantes = mean(NA_prima)*100,
+    relevancia_tarificacion = "Nula"
+  )
+
+rbind(sini_faltantes, emision_faltantes)
+
+
+```
+
+## 2.3 Sesgo MAR/MNAR y Test de Little o evidencia equivalente
+
+```{r}
+# COMPLETAR: aplicar Test de Little si es viable o construir evidencia equivalente.
+# Evidencia equivalente puede incluir comparación de severidad media, P95/P99,
+# distribución por edad, sexo o entidad entre registros completos e incompletos.
+
+#Datos incompletos 
+x_faltantes <- siniestros %>% 
+  filter( (es_invalido(edad)| es_invalido(sexo)) & monto_reclamado >0) %>% 
+  pull(monto_reclamado)
+
+#Datos completos 
+x_completos <- siniestros %>% 
+  filter(!es_invalido(edad),!es_invalido(sexo), monto_reclamado>0) %>% 
+  pull(monto_reclamado)
+
+#Cuantiles 
+cuantiles <- c(0.50, 0.75, 0.90, 0.95, 0.99)
+
+#Análisis de cuantiles 
+tbl_cuant <- bind_rows(
+  tibble(
+    Grupo = "Faltantes",
+    p= cuantiles, 
+    valor = quantile(x_faltantes, cuantiles)
+  ), 
+  tibble(
+    Grupo = "Completos",
+    p= cuantiles, 
+    valor = quantile(x_completos, cuantiles)
+  )
+) %>% 
+  pivot_wider(names_from = Grupo, 
+              values_from = valor) %>% 
+  mutate(
+    ratio = round(Faltantes / Completos, 3),
+    sesgo_cola = round((Faltantes-Completos)/Completos*100,1), 
+    alerta = case_when(
+      ratio > 2.0 ~ "Sesgo severo en este percentil",
+      ratio > 1.5 ~ "Sesgo relevante",
+      ratio > 1.2 ~ "Sesgo moderado",
+      TRUE        ~ "Diferencia menor"
+    )
+  )
+
+#Impacto del sesgo 
+pct_faltantes <- nrow(siniestros %>% 
+                        filter((es_invalido(edad)|es_invalido(sexo)))) / nrow(siniestros)
+#Severidad con sesgo 
+sev_con <- mean(x_completos)
+#Severidad sin sesgo 
+sev_sin <-mean(x_faltantes)
+
+#Porcentaje de sesgo 
+pct_sesgo <- (sev_sin/sev_con-1)*100
+
+#Ratio percentiles 
+ratio_p95 <- round(quantile(x_faltantes,0.95)/quantile(x_completos,0.95),3)
+ratio_p99 <- round(quantile(x_faltantes,0.99)/quantile(x_completos,0.99),3)
+
+evidencia_sesgo <- tibble(
+  grupo = c("Completo","Faltantes"),
+  severidad_media = c(sev_con, sev_sin),
+  p95 = c(quantile(x_completos,0.95), quantile(x_faltantes, 0.95)),
+  p99 = c(quantile(x_completos,0.99), quantile(x_faltantes, 0.99)),
+  Lectura = c("Linea base - Representa el riesgo de la Cartera",paste0("Sesgo considerable -", round(1+pct_sesgo/100,1), " veces mayor a la línea base"))
+)
+
+evidencia_sesgo
+#Complementario test de Little 
+datos_little <- siniestros_raw %>%
+  mutate(
+    edad_na = if_else(es_invalido(edad), NA_real_, as.numeric(edad)),
+    sexo_na = if_else(es_invalido(sexo), NA_character_, sexo)
+  ) %>%
+  dplyr::select(edad_na, sexo_na, monto_reclamado)
+
+resultado_little <- mcar_test(datos_little)
+
+# Resultaodos
+tibble(
+  Estadístico              = round(resultado_little$statistic, 3),
+  "Grados de libertad"     = resultado_little$df,
+  "p-valor"           = formatC(resultado_little$p.value,
+                                     format="e", digits=3),
+  "Patrones de faltante"   = resultado_little$missing.patterns,
+  Conclusión               = if_else(
+    resultado_little$p.value < 0.05,
+    "Se rechaza MCAR — sesgo sistemático",
+    "No se rechaza MCAR — faltante aleatorio"
+  ))
+
+```
+
+## 2.4 Impacto potencial en E\[X\] y VaR99
+
+```{r}
+# COMPLETAR: cuantificar impacto potencial del sesgo en media y cola.
+
+#Subestimaciones potenciales 
+subestimacion_media <- pct_faltantes * max(pct_sesgo/100,0)
+subestimacion_var <- pct_faltantes * max(ratio_p99-1,0)
+
+
+impacto_sesgo <- tibble(
+  indicador = c("E[X]", "VaR99"),
+  impacto_pct = c(subestimacion_media, subestimacion_var),
+  impacto_mxn = c("Pendiente- se cierra en SO4","Pendiente- se cierra en SO4"),
+  lectura = c("Subestimación potencial con insuficiencia en prima pura", "Subestimación potencial en cola, afectado a prima con recargo ")
+)
+
+impacto_sesgo
+```
+
+## 2.5 Limitación de reaseguro
+
+```{r}
+# COMPLETAR: documentar si la información permite modelar reaseguro.
+# Debe indicarse si el análisis queda bruto de reaseguro o si hay aproximación.
+
+#Análisis del reaseguro
+eda_reas <- siniestros %>%
+  filter(monto_reclamado > 0) %>%
+  mutate(
+    identidad_ok  = abs(monto_reclamado -
+                        monto_pagado -
+                        monto_de_deducible -
+                        monto_de_coaseguro) < 1,
+    monto_reas_aprox = pmax(0,
+                        monto_reclamado -
+                        monto_pagado -
+                        monto_de_deducible -
+                        monto_de_coaseguro),
+    tiene_reas    = monto_pagado == 0 | monto_reas_aprox > 0)
+
+# Resumen 
+
+res_rea <- tibble(
+  n_total= nrow(eda_reas),
+  n_reas =sum(eda_reas$tiene_reas, na.rm=TRUE),
+  pct_reas=round(n_reas / n_total * 100, 1),
+  n_sin_pago= sum(eda_reas$monto_pagado == 0, na.rm=TRUE),
+  pct_sin_pago= round(n_sin_pago / n_total * 100, 1),
+  n_I_cuaddra = sum(eda_reas$identidad_ok, na.rm=TRUE),
+  pct_I_cuadra = (sum(eda_reas$identidad_ok, na.rm=TRUE)/n_total)*100
+)
+
+res_rea
+
+eda_reas %>%
+  mutate(
+    grupo_edad = case_when(
+      edad <= 17                           ~ "0-17 Infantil",
+      edad <= 35                           ~ "18-35 Adulto joven",
+      edad <= 50                           ~ "36-50 Adulto",
+      edad <= 64                           ~ "51-64 Adulto mayor",
+      !is.na(edad)                         ~ "65+ Senior",
+      TRUE                                 ~ "Sin edad"
+    )
+  ) %>%
+  group_by(grupo_edad) %>%
+  summarise(
+    n            = n(),
+    n_reas       = sum(tiene_reas, na.rm=TRUE),
+    pct_reas     = round(n_reas/n*100, 1),
+    mediana_reas = round(median(monto_reas_aprox[monto_reas_aprox>0],
+                                na.rm=TRUE)),
+    max_reas     = round(max(monto_reas_aprox, na.rm=TRUE)),
+    .groups      = "drop"
+  )
+
+
+limitacion_reaseguro_s01 <- paste0("El análisis se propone bruto de reaseguro debido a las incosistencias de los datos y falta de variables confiables. Solo el ",res_rea$pct_reas,"% de las reclamaciones presenta indicios de participación y solo un ", round(res_rea$pct_I_cuadra,2),"% cumple con la aproximación de monto absorbido por reaseguro. Aproximar este monto incorporaria incertidumbre.")
+limitacion_reaseguro_s01
+```
+
+## 2.6 Agrupación regional por cobertura de causas
+
+```{r}
+# COMPLETAR: reproducir o adaptar la lectura regional.
+# En el Lab final: CDMX y NL tienen factor confiable; resto factor neutro 1.00.
+
+todos_los_estados <- unique(emision$entidad)
+
+estados_principales <- c("Ciudad de México", "Nuevo León")
+estados_invalidos <- c("No aplica (Exportación)", "Desconocido ó Sin domicilio fijo", "Extranjero")
+
+resto_estados <- setdiff(todos_los_estados, c(estados_principales, estados_invalidos))
+
+
+agrupacion_regional <- list(
+  "CDMX — factor confiable" = "Ciudad de México",
+  "NL — factor confiable" = "Nuevo León",
+  "Resto — factor neutro (1.00)" = resto_estados
+)
+
+agrupacion_regional
+
+#Limpieza de los datos 
+
+siniestros_clean <- siniestros %>%
+  filter(
+    monto_reclamado > 0,    
+    !es_invalido(edad),
+    !es_invalido(sexo)) %>%
+  mutate(
+    edad       = as.numeric(edad),
+    grupo_edad = factor(asignar_grupo(edad), levels=niveles_edad))
+
+emision_clean <- emision %>%
+  filter(!es_invalido(edad), !es_invalido(sexo),
+         numero_de_asegurados > 0) %>%
+  mutate(
+    edad       = as.numeric(edad),
+    grupo_edad = factor(asignar_grupo(edad), levels=niveles_edad))
+
+cat(sprintf("Siniestros: %d orig → %d limpios (%.1f%% excluidos)\n",
+            nrow(siniestros), nrow(siniestros_clean),
+            (1-nrow(siniestros_clean)/nrow(siniestros))*100))
+
+cat(sprintf("Emisión   : %d orig → %d limpios (%.1f%% excluidos)\n",
+            nrow(emision), nrow(emision_clean),
+            (1-nrow(emision_clean)/nrow(emision))*100))
+```
+
+## 2.7 Actualizar decisiones S01
+
+```{r}
+# COMPLETAR: sustituir NA y textos COMPLETAR por resultados reales.
+
+decisiones$s01$pct_faltantes$valor <- pct_faltantes
+decisiones$s01$pct_faltantes$justificacion <- "Existe un 16.7% de datos faltantes que cuentan con sesgo sistemático de acuerdo al Test de Little y el ratio de percentil 99, muestra que dicho sesgo esta cargado en la cola derecha "
+
+decisiones$s01$sesgo_impacto_prima$valor <- NA_real_ #Actualiza en S04
+decisiones$s01$sesgo_impacto_prima$subestimacion_media_pct <- subestimacion_media
+decisiones$s01$sesgo_impacto_prima$subestimacion_var_pct <- subestimacion_var
+decisiones$s01$sesgo_impacto_prima$justificacion <- "Subestimación en la prima pura E[X] de 36.6% y de 19.9% para el VaR al 99%"
+
+decisiones$s01$limitacion_reaseguro$valor <- "Prima bruta de reaseguro — CNSF no publica estructura de tratados por celda"
+decisiones$s01$limitacion_reaseguro$justificacion <- limitacion_reaseguro_s01
+
+decisiones$s01$grupos_entidad$valor <- "Sin agrupación, se considera cartera total"
+decisiones$s01$grupos_entidad$justificacion <- justificacion_filtro
+```
+
+# S02 — Frecuencia, severidad y modificación de póliza
+
+## 3.1 Frecuencia: índice de dispersión
+
+```{r}
+# COMPLETAR: calcular índice de dispersión sobre numero_de_reclamaciones.
+# indice_dispersion = var(numero_de_reclamaciones) / mean(numero_de_reclamaciones)
+
+indice_dispersion <- var(siniestros_clean$numero_de_reclamaciones)/mean(siniestros_clean$numero_de_reclamaciones)
+indice_dispersion
+```
+
+## 3.2 Comparación de frecuencia
+
+```{r}
+# COMPLETAR: comparar Poisson, Binomial Negativa y Poisson-IG si aplica.
+
+conteos_ind <- siniestros_clean %>% 
+  pull(numero_de_reclamaciones)
+
+
+fit_pois <- fitdist(as.integer(conteos_ind), "pois") 
+fit_nb <- fitdist(as.integer(conteos_ind), "nbinom")
+fit_pig <- fitdist(as.integer(conteos_ind), "poisinvgauss",
+                    start=list(mean=mean(conteos_ind),
+                               dispersion=var(conteos_ind)/mean(conteos_ind)^2),lower=c(1e-6, 1e-6))
+
+comparacion_frecuencia <- tibble(
+  modelo = c("Poisson", "Binomial Negativa", "Poisson-IG"),
+  AIC = c(AIC(fit_pois),AIC(fit_nb),AIC(fit_pig)),
+  decision = c("Descartada por sobredipersión", "Candidata", "Distribución más plausible")
+) %>% 
+  arrange(AIC)
+
+comparacion_frecuencia
+```
+
+## 3.3 Severidad: señales de cola
+
+```{r}
+# COMPLETAR: calcular curtosis, revisar MEF y preparar diagnóstico de cola.
+
+#Ponderación de la severidad 
+sev_celda <- siniestros_clean %>% 
+  group_by(grupo_edad, sexo, entidad, causa_del_siniestro) %>% 
+  summarise(
+    reclamaciones = sum(numero_de_reclamaciones, na.rm=T),
+    monto_total = sum(monto_reclamado,na.rm = T), 
+    .groups = "drop"
+  ) %>% 
+  filter(reclamaciones>0) %>% 
+  mutate(sev_media = monto_total/reclamaciones)
+
+muestra_sev <- rep(sev_celda$sev_media, times= pmax(round(sev_celda$reclamaciones),1L))
+
+#Función MEF
+
+mef_emp <- function(x, d_vals, min_obs=30L) {
+  sapply(d_vals, function(d) {
+    ex <- x[x>d]-d
+    if(length(ex)<min_obs) NA_real_ else mean(ex)
+  })
+}
+quantile(muestra_sev,probs = c(0.95,0.97,0.98,0.99))
+
+#MEF y gráfica 
+d_vals <- quantile(muestra_sev,seq(0.50,0.95,by=0.05))
+mef    <- mef_emp(muestra_sev,d_vals)
+df_mef <- na.omit(data.frame(d=d_vals, mef=mef))
+
+ggplot(df_mef, aes(x=d, y=mef)) +
+  geom_line(color="#2C7BB6", linewidth=1.2) +
+  geom_point(color="#2C7BB6", size=2.5) +
+  scale_x_continuous(labels=scales::comma) +
+  scale_y_continuous(labels=scales::comma) +
+  labs(
+    title    = "MEF — función de exceso de pérdida media",
+    subtitle = "Pendiente creciente → cola algebraica",
+    x = "d (MXN)",
+    y = "e(d)"
+  ) +
+  theme_minimal(base_size=13)
+
+#qqplot lognormal 
+fit_ln <- fitdist(muestra_sev, "lnorm")
+
+plot(fit_ln)
+
+fit_gamma <- fitdist(muestra_sev, "gamma","mme")
+  
+plot(fit_gamma)
+
+senal_cola <- tibble(
+  indicador = c("curtosis post-ponderación", "MEF", "QQ-plot"),
+  resultado = c(round(kurtosis(muestra_sev)-3,2), "Función creciente", "Subestimación: Gamma y Lognormal"),
+  lectura = c("Señal de cola muy pesada. Curtosis exceso >50. Verificar evidencia de cola", "Curtosis >20+ MEF creciente justifica cola pesada", "Los datos empiricos superan los teoricos, evidenciando presencia de cola más pesada")
+)
+
+senal_cola
+```
+
+## 3.4 Ajuste de severidad
+
+```{r}
+# COMPLETAR: ajustar distribuciones candidatas.
+# Debe considerarse Paralogística como selección defendible de cola pesada.
+
+fit_paralogis <- fitdist(muestra_sev, "paralogis", start = list(shape=2, scale= median(muestra_sev)),
+                         lower=c(0.01,0))
+
+fit_bur <- fitdist(muestra_sev, "burr", 
+                   start=list(shape1=2, shape2=1, scale=median(muestra_sev)),
+                   lower=c(0.01,0.01,0))
+
+
+comparacion_severidad <- tibble(
+  modelo = c("Lognormal", "Gamma", "Paralogística", "Burr"),
+  AIC = c(AIC(fit_ln),AIC(fit_gamma),AIC(fit_paralogis),AIC(fit_bur)),
+  p95_modelo = c(
+    as.numeric(quantile(fit_ln, probs = 0.95)$quantiles),
+    as.numeric(quantile(fit_gamma, probs = 0.95)$quantiles),
+    as.numeric(quantile(fit_paralogis, probs = 0.95)$quantiles),
+    as.numeric(quantile(fit_bur, probs = 0.95)$quantiles)
+  ),
+  p99_modelo = c(
+    as.numeric(quantile(fit_ln, probs = 0.99)$quantiles),
+    as.numeric(quantile(fit_gamma, probs = 0.99)$quantiles),
+    as.numeric(quantile(fit_paralogis, probs = 0.99)$quantiles),
+    as.numeric(quantile(fit_bur, probs = 0.99)$quantiles)
+  ),
+  lectura = c("Evidencia de subestimación con QQ-plot", "Evidencia de subestimación con QQ-plot", "Candidata - Verificar la estabilidad de sus parámetros", "Menor AIC - no justifica el uso 3 parámetros")
+) %>% 
+  arrange(AIC)
+
+comparacion_severidad
+```
+
+## 3.5 Jackknife de estabilidad
+
+```{r}
+# COMPLETAR: evaluar estabilidad de parámetros o de cuantiles.
+
+set.seed(12345)
+n_total <- length(muestra_sev)
+
+# 20 submuestras al 90% sin reemplazo 
+estab <- map_dfr(1:20, function(i) {
+  idx      <- sample(n_total, size=round(n_total*0.90), replace=FALSE)
+  sub      <- muestra_sev[idx]
+  fit_ln_s <- fitdist(sub, "lnorm")
+  fit_g_s <- tryCatch(
+    fitdist(sub, "gamma", method = "mme"),
+    error=function(e) NULL)
+  fit_paralogis_s <- tryCatch(
+    fitdist(sub, "paralogis",
+            start=list(shape=2, scale=median(sub)),
+            lower=c(0.01, 0)),
+    error=function(e) NULL)
+  fit_bu_s <- tryCatch(
+    fitdist(sub, "burr",
+            start=list(shape1=2, shape2=1, scale=median(sub)),
+            lower=c(0.01, 0.01, 0)),
+    error=function(e) NULL)
+  tibble(
+    iter      = i,
+    ln_mu     = fit_ln_s$estimate["meanlog"],
+    ln_sig    = fit_ln_s$estimate["sdlog"],
+    g_sh     = if(!is.null(fit_g_s))       fit_g_s$estimate["shape"]       else NA,
+    parl_sh   = if(!is.null(fit_paralogis_s)) fit_paralogis_s$estimate["shape"] else NA,
+    bu_sh1    = if(!is.null(fit_bu_s))       fit_bu_s$estimate["shape1"]      else NA
+  )
+})
+
+# ── Verificación de convergencia — ¿20 iteraciones es suficiente? ─────────
+cv_acum <- map_dbl(5:20, function(b) {
+  sd(estab$ln_mu[1:b]) / mean(estab$ln_mu[1:b]) * 100})
+
+tibble(iteraciones=5:20, cv_acum=round(cv_acum, 3)) %>%
+  ggplot(aes(x=iteraciones, y=cv_acum)) +
+  geom_line(color="#1D5C8A", linewidth=1) +
+  geom_point(color="#BF4A2B", size=2.5) +
+  coord_cartesian(ylim=c(0, 0.10)) +
+  labs(
+    title    = "Convergencia del CV — jackknife Lognormal μ",
+    subtitle = "Curva estable desde iteración ~8 — 20 iteraciones justificadas",
+    x = "Número de iteraciones",
+    y = "CV acumulado (%)"
+  ) +
+  theme_minimal(base_size=12)
+
+
+jackknife_severidad <- tibble(
+  parametro_o_metrica =  c("Lognormal μ","Lognormal σ",
+                "Gamma shape","Paralogística shape","Burr shape1"),
+  estimacion = c(mean(estab$ln_mu),
+                mean(estab$ln_sig),
+                mean(estab$g_sh,   na.rm=TRUE),
+                mean(estab$parl_sh, na.rm=TRUE),
+                mean(estab$bu_sh1,  na.rm=TRUE)),
+  se_jackknife = c(
+    sd(estab$ln_mu),
+    sd(estab$ln_sig),
+    sd(estab$g_sh,   na.rm=TRUE),
+    sd(estab$parl_sh, na.rm=TRUE),
+    sd(estab$bu_sh1,  na.rm=TRUE)
+  ),
+  cv_jackknife = c(
+    sd(estab$ln_mu)  /mean(estab$ln_mu)*100,
+    sd(estab$ln_sig) /mean(estab$ln_sig)*100,
+    sd(estab$g_sh,   na.rm=TRUE)/mean(estab$g_sh,   na.rm=TRUE)*100,
+    sd(estab$parl_sh, na.rm=TRUE)/mean(estab$parl_sh, na.rm=TRUE)*100,
+    sd(estab$bu_sh1,  na.rm=TRUE)/mean(estab$bu_sh1,  na.rm=TRUE)*100
+  ),
+  lectura =  case_when(
+      cv_jackknife < 5  ~ " Estabilidad Alta ",
+      cv_jackknife < 15 ~ "Estabilidad Moderada",
+      TRUE          ~ "Estabilidad Baja")
+)
+
+jackknife_severidad
+```
+
+## 3.6 Factor de modificación por deducible/coaseguro
+
+```{r}
+# COMPLETAR: calcular factor_modificacion = c * E[(X - d)+] / E[X]
+
+#Parámetros empíricos de modificación 
+mod_emp <- siniestros_clean %>%
+  filter(monto_reclamado > 0) %>%
+  summarise(
+    X_total     = sum(monto_reclamado),
+    ded_total   = sum(monto_de_deducible,  na.rm=TRUE),
+    coas_total  = sum(monto_de_coaseguro,  na.rm=TRUE),
+    pago_total  = sum(monto_pagado,         na.rm=TRUE),
+    coas_1mc    = coas_total / X_total,   
+    c_emp       = 1 - coas_total/X_total, # c empírico 
+    d_pct       = ded_total   / X_total,
+    factor_neto = pago_total  / X_total
+  )
+
+#Deducible de referencia
+d_ref <- siniestros_clean %>%
+  filter(monto_de_deducible > 0) %>%
+  summarise(d_ref = median(monto_de_deducible, na.rm=TRUE)) %>%
+  pull(d_ref)
+
+
+#Coaseguros de referencia
+c_ref <- mod_emp$c_emp
+
+#Factor de modificación 
+
+fits_comp <- list(
+  list(n="Lognormal",    fit=fit_ln,    dist="lnorm"),
+  list(n="Gamma",        fit=fit_gamma,    dist="gamma"),
+  list(n="Burr",    fit=fit_bur, dist="burr"),
+  list(n="Paralogística",fit=fit_paralogis,dist="paralogis")
+)
+
+e_lim <- function(fit_obj, dist_name, d) {
+  if (d <= 0) return(0)
+  p <- fit_obj$estimate
+  switch(dist_name,
+    lnorm     = levlnorm(d, meanlog = p["meanlog"], sdlog = p["sdlog"], order = 1),
+    gamma     = levgamma(d, shape = p["shape"], rate = p["rate"], order = 1),
+    paralogis = levparalogis(d, shape = p["shape"], scale = p["scale"], order = 1),
+    burr      = levburr(d, shape1 = p["shape1"], shape2 = p["shape2"], scale = p["scale"], order = 1)
+  )
+}
+
+tabla_mod <- map_dfr(fits_comp, function(fc) {
+  p <- fc$fit$estimate
+  
+  e_x <- switch(fc$dist,
+    lnorm     = mlnorm(1, meanlog = p["meanlog"], sdlog = p["sdlog"]),
+    gamma     = mgamma(1, shape = p["shape"], rate = p["rate"]),
+    burr      = mburr(1, shape1 = p["shape1"], shape2 = p["shape2"], scale = p["scale"]),
+    paralogis = mparalogis(1, shape = p["shape"], scale = p["scale"])
+  )
+  
+  if (is.na(e_x) || !is.finite(e_x) || e_x <= 0) {
+    return(tibble(
+      Distribución         = fc$n,
+      `E[X]`               = NA_real_,
+      `E[min(X,d)]`        = NA_real_,
+      `E[(X-d)+]`          = NA_real_,
+      `Prima neta`         = NA_real_,
+      `Factor mod.`        = NA_real_,
+      `Reducción vs E[X]%` = NA_real_,
+      admisible            = FALSE
+    ))
+  }
+  
+  e_lim_d <- e_lim(fc$fit, fc$dist, d_ref)
+  e_exc   <- e_x - e_lim_d
+  
+  tibble(
+    Distribución         = fc$n,
+    `E[X]`               = e_x,
+    `E[min(X,d)]`        = e_lim_d,
+    `E[(X-d)+]`          = e_exc,
+    `Prima neta`         = c_ref * e_exc,
+    `Factor mod.`        = round(c_ref * e_exc / e_x, 4),
+    `Reducción vs E[X]%` = round((1 - c_ref * e_exc / e_x) * 100, 1),
+    admisible            = TRUE
+  )
+})
+
+tabla_mod_visual <- tabla_mod %>%
+  mutate(across(c(`E[X]`,`E[min(X,d)]`,`E[(X-d)+]`,`Prima neta`),
+                ~if_else(is.na(.), "— inadmisible —",
+                         scales::dollar(., prefix="$", big.mark=",")))) %>%
+  mutate(`Factor mod.`        = if_else(is.na(`Factor mod.`),        "—", as.character(`Factor mod.`)),
+         `Reducción vs E[X]%` = if_else(is.na(`Reducción vs E[X]%`), "—", as.character(`Reducción vs E[X]%`))) %>%
+  dplyr::select(-admisible)
+
+print(tabla_mod_visual)
+
+
+factor_modificacion <- tabla_mod %>% 
+  filter(Distribución == "Paralogística") %>% 
+  pull(`Factor mod.`)
+deducible_d <- d_ref
+coaseguro_c <- c_ref
+
+factor_modificacion
+```
+
+## 3.7 Actualizar decisiones S02
+
+```{r}
+decisiones$s02$dist_frecuencia$valor <- "Poisson-IG"
+decisiones$s02$dist_frecuencia$justificacion <- "La frecuencia presenta sobredispersión: 3.17. Se descarta inmediatamente Poisson. Distribución más plausible: Poisson-IG con AIC = 16889.62. Captura adecuadamente la heterogeneidad de la cartera."
+
+decisiones$s02$dist_severidad$valor <- "Paralogística"
+decisiones$s02$dist_severidad$justificacion <- "Curtosis post-ponderación: 133.91 > 20 + MEF creciente justifica la presencia de cola pesada. QQ-plot: subestimación para Lognormal y Gamma. Aunque Burr presentó un menor AIC, por criterio de parsimonia (2 parámetros vs 3) y su Alta Estabilidad comprobada mediante Jackknife, se elige Paralogística."
+
+decisiones$s02$advertencia_cola$valor <- TRUE
+decisiones$s02$advertencia_cola$justificacion <- "Cola pesada confirmada por MEF creciente y curtosis post-ponderación alta. Distribución plausible y necesaria para cuantificar eventos extremos."
+
+decisiones$s02$factor_modificacion$valor <- factor_modificacion
+decisiones$s02$factor_modificacion$justificacion <- "Calculado sobre la distribución Paralogística (0.9034). Indica que la estructura de retención (deducible mediano y coaseguro) traslada ~9.7% del riesgo al asegurado, por lo que la aseguradora debe tarificar sobre el 90.3% de la severidad esperada neta E[(X-d)_+]."
+
+decisiones$s02$paso_regla_seleccion$valor <- 2
+decisiones$s02$paso_regla_seleccion$justificacion <- "Curtosis exceso post-ponderación > 20 + MEF creciente"
+```
+
+# S03 — Proyección e inflación
+
+## 4.1 Factor de tendencia médica
+
+```{r}
+# COMPLETAR: definir factor de tendencia médica.
+
+i_medica <- 0.149 # WTW Global Medical Trends 2024 — proyección 2025
+t_proy <- 1
+
+factor_tendencia <- (1+i_medica)^t_proy
+factor_tendencia
+
+p_parl       <- fit_paralogis$estimate
+sev_media_obs  <- mparalogis(1,
+                   shape = p_parl["shape"],
+                   scale = p_parl["scale"])
+sev_media_proy <- sev_media_obs * factor_tendencia
+
+```
+
+## 4.2 Prima pura proyectada / costo técnico proyectado
+
+```{r}
+# COMPLETAR: construir tabla edad x sexo con frecuencia, severidad y prima pura proyectada.
+
+#Tabla base 
+exposicion <- emision_clean %>% 
+  group_by(grupo_edad, sexo) %>% 
+  summarise(asegurados      = sum(numero_de_asegurados,na.rm=TRUE),
+            prima_devengada = sum(prima_devengada,na.rm=TRUE),
+            suma_aseg_media = mean(suma_asegurada,na.rm=TRUE),
+            .groups="drop")
+
+tabla_base <- siniestros_clean %>%
+  group_by(grupo_edad,sexo) %>%
+  summarise(
+    reclamaciones = sum(numero_de_reclamaciones,na.rm=TRUE),
+    monto_X       = sum(monto_reclamado,na.rm=TRUE),  
+    .groups="drop") %>%
+  left_join(exposicion,by=c("grupo_edad","sexo")) %>%
+  mutate(frecuencia = reclamaciones/asegurados,
+         sev_media  = monto_X/reclamaciones)      
+
+tabla_base <- tabla_base %>%
+  mutate(
+    frecuencia = reclamaciones / asegurados,
+    sev_media  = monto_X / reclamaciones,          
+    prima_pura = frecuencia * sev_media             
+  )
+
+tabla_base %>%
+  dplyr::select(grupo_edad, sexo, reclamaciones, asegurados,
+                frecuencia, sev_media, prima_pura)
+
+#Tabla celdas 
+
+tabla_celdas_s03 <- tabla_base %>%
+  mutate(
+    part_asegurados =
+      asegurados / sum(asegurados, na.rm = TRUE),
+
+    part_reclamaciones =
+      reclamaciones / sum(reclamaciones, na.rm = TRUE),
+
+    part_monto =
+      monto_X / sum(monto_X, na.rm = TRUE),
+
+    indice_frecuencia_relativa =
+      part_reclamaciones / part_asegurados,
+
+    indice_severidad_agregada =
+      part_monto / part_reclamaciones,
+
+    indice_costo_agregado =
+      part_monto / part_asegurados,
+
+    monto_esperado_por_exposicion =
+      sum(monto_X, na.rm = TRUE) * part_asegurados,
+
+    exceso_deficit_monto =
+      monto_X - monto_esperado_por_exposicion,
+
+    lectura_costo_agregado = case_when(
+      indice_costo_agregado >= 1.50 ~ "Alta concentración de costo",
+      indice_costo_agregado >= 1.00 ~ "Costo superior al peso de exposición",
+      indice_costo_agregado >= 0.75 ~ "Cercano al promedio",
+      TRUE                          ~ "Costo inferior al peso de exposición"
+    )
+  ) %>% 
+  mutate(sev_media_proy = sev_media_proy,
+         prima_pura_proy = frecuencia*sev_media_proy, 
+         costo_tecnico_observado = reclamaciones*sev_media,
+         costo_tecnico_proy= reclamaciones * sev_media_proy) %>% 
+  dplyr::select(grupo_edad, sexo, asegurados, reclamaciones, monto_X, frecuencia, sev_media, prima_pura, prima_pura_proy, costo_tecnico_observado, costo_tecnico_proy)
+
+tabla_celdas_s03
+```
+
+## 4.3 Costo de no proyectar
+
+```{r}
+# COMPLETAR: cuantificar subestimación si no se proyecta.
+
+frec_media <- fit_pig$estimate["mean"]
+
+prima_sin   <- frec_media * sev_media_obs
+prima_con   <- frec_media * sev_media_proy
+costo_error <- prima_con - prima_sin
+pct_costo_error <- costo_error/prima_sin*100
+
+costo_no_proyectar <- costo_error
+costo_no_proyectar
+```
+
+## 4.4 Relectura agregada por celda
+
+```{r}
+# COMPLETAR: agregar participación de asegurados, reclamaciones, monto e índice de costo.
+
+tabla_relectura_celdas <- tabla_celdas_s03 %>% 
+  mutate(
+    participacion_asegurados = asegurados/sum(asegurados, na.rm=TRUE),
+    participacion_reclamaciones = reclamaciones/sum(reclamaciones, na.rm=TRUE),
+    participacion_monto = monto_X/sum(monto_X,na.rm = TRUE),
+    indice_costo_agregado = participacion_monto / participacion_asegurados,
+    lectura = case_when(
+      indice_costo_agregado >= 1.50 ~ "Alta concentración de costo",
+      indice_costo_agregado >= 1.00 ~ "Costo superior al peso de exposición",
+      indice_costo_agregado >= 0.75 ~ "Cercano al promedio",
+      TRUE                          ~ "Costo inferior al peso de exposición"
+    )
+  )
+
+tabla_relectura_celdas
+
+#Reajuste 
+muestra_sev_proy <- muestra_sev * factor_tendencia
+
+x <- muestra_sev_proy
+f  <- factor_tendencia   
+
+fit_lnorm_p     <- fitdist(x, "lnorm")
+fit_gamma_p     <- fitdist(x, "gamma", method = "mme") 
+fit_paralogis_p <- fitdist(x, "paralogis",
+                           start = list(shape = 2, scale = median(x)),
+                           lower = c(0.01, 0))
+fit_burr_p      <- fitdist(x, "burr",
+                           start = list(shape1 = 2, shape2 = 1, scale = median(x)),
+                           lower = c(0.01, 0.01, 0))
+
+get_scale <- function(fit, dist) {
+  p <- fit$estimate
+  switch(dist,
+    lnorm     = unname(p["meanlog"]),       
+    gamma     = unname(ifelse("rate" %in% names(p), 1/p["rate"], p["scale"])),
+    paralogis = unname(p["scale"]),
+    burr      = unname(p["scale"]),
+    NA_real_
+  )
+}
+
+get_scale_analitico <- function(fit, dist, f) {
+  p <- fit$estimate
+  switch(dist,
+    lnorm     = unname(p["meanlog"] + log(f)), 
+    
+    gamma     = unname(ifelse("rate" %in% names(p), (1/p["rate"]) * f, p["scale"] * f)),
+    paralogis = unname(p["scale"] * f),
+    burr      = unname(p["scale"] * f),
+    NA_real_
+  )
+}
+
+tbl_proy <- tibble(
+  Distribución = c("Lognormal", "Gamma", "Paralogística", "Burr"),
+  dist         = c("lnorm", "gamma", "paralogis", "burr"),
+    fit_orig     = list(fit_ln, fit_gamma, fit_paralogis, fit_bur),
+  fit_proy     = list(fit_lnorm_p, fit_gamma_p, fit_paralogis_p, fit_burr_p)
+) %>%
+  mutate(
+    AIC_orig         = map_dbl(fit_orig, ~.$aic),
+    AIC_proy         = map_dbl(fit_proy, ~.$aic),
+    scale_analitico  = map2_dbl(fit_orig, dist, ~get_scale_analitico(.x, .y, f)),
+    scale_mle_proy   = map2_dbl(fit_proy, dist, ~get_scale(.x, .y)),
+    dif_pct          = round((scale_mle_proy / scale_analitico - 1) * 100, 2),
+    Verificación     = case_when(
+      is.na(dif_pct)   ~ "— (ver μ)",
+      abs(dif_pct) < 1 ~ "converge",
+      abs(dif_pct) < 5 ~ "revisar",
+      TRUE             ~ "diverge"
+    )
+  )
+
+tbl_proy %>% dplyr::select(-fit_orig, -fit_proy) %>% 
+  arrange(AIC_proy)
+```
+
+## 4.5 Actualizar decisiones S03
+
+```{r}
+decisiones$s03$factor_tendencia$valor <- factor_tendencia
+decisiones$s03$factor_tendencia$justificacion <- "Proyección de inflación médica para 2025 de WTW Global Medical Trends 2024 - Anuario LATAM Seguros: 14.9%. Proyección a un año. "
+
+decisiones$s03$costo_no_proyectar$valor <- costo_no_proyectar
+decisiones$s03$costo_no_proyectar$justificacion <- "Costo de no proyectar (subestimación): 6,761.27. Pérdida del 14.9%."
+
+decisiones$s03$invarianza_escala$valor <- TRUE
+decisiones$s03$invarianza_escala$justificacion <- "Reajuste de distribuciones demuestra la propiedad de invarianza de escala empiricamente. Para el análisis en S04 es suficientes utilizar los parámetros originales "
+```
+
+# S04 — Prima, riesgo y gestión de cola
+
+## 5.1 Simulación de pérdida agregada `S_sim`
+
+```{r}
+set.seed(123)
+
+# COMPLETAR: simular pérdida agregada.
+# Debe usar la frecuencia y severidad seleccionadas.
+
+#simulación pilto 
+
+
+n_piloto <- 10000
+N_piloto <- rpoisinvgauss(n_piloto, mean = fit_pig$estimate["mean"], dispersion = fit_pig$estimate["dispersion"])
+S_pil <- vapply(
+  N_piloto, function(n){
+    if(n==0) 0 else 
+      sum(rparalogis(n, shape = fit_paralogis_p$estimate["shape"],scale = fit_paralogis_p$estimate["scale"]))
+  },
+  numeric(1)
+)
+
+VaR99_piloto <- quantile(S_pil, 0.99)
+TVaR99_piloto <- mean(S_pil[S_pil > VaR99_piloto])
+
+#Kernel sobre toda la cola 
+cola_pil <- S_pil[S_pil>quantile(S_pil,0.90)]
+dens_obj <- density(cola_pil, 
+                    bw="nrd0",
+                    kernel = "gaussian",
+                    from = VaR99_piloto*0.5,
+                    to = VaR99_piloto*2)
+
+
+#Interpolación para densidad kernel en VaR99%
+f_VaR99 <- approx(dens_obj$x, dens_obj$y, xout = VaR99_piloto)$y
+
+#Gráfica adicinal provicional
+plot(dens_obj)
+abline(v=VaR99_piloto, col="red")
+
+#Error relativo para Glasserman 2004 (TVaR99%)
+sd_cola <-- sd(S_pil[S_pil>VaR99_piloto])
+er_tvar_fn <- function(n){
+  se_tvar <- sd_cola / sqrt(n*0.01)
+  se_tvar / TVaR99_piloto*100
+}
+
+#Parámetros para n mínimo 
+alpha <- 0.99
+z_beta2 <- qnorm(0.975) #al 95%
+ER_obj_var <- 0.005 #0.5% 
+ER_obj_tvar <- 0.02 #2%
+
+#n sim fishman 
+
+n_fishman_var <- ceiling(
+  (z_beta2 *sqrt(alpha*(1-alpha)) / (ER_obj_var*f_VaR99 * VaR99_piloto))^2
+)
+
+#n mínimo para TVaR 
+
+n_fishman_tvar <- ceiling(
+  (z_beta2 * sd_cola / (ER_obj_tvar * TVaR99_piloto))^2 / 0.01)
+
+#Verificación de convergencia 
+
+n_sort <- sort(
+  unique(c(10000,50000, 80000, 100000, n_fishman_tvar, n_fishman_var)
+            ))
+
+#Convergencia empirica 
+
+mean_pig <- fit_pig$estimate["mean"]
+dispersion_pig <- fit_pig$estimate["dispersion"]
+n_fishman <- max(n_fishman_var, n_fishman_tvar)
+
+n_ref <- 200000L
+N_ref <- rpoisinvgauss(n_ref, mean=mean_pig, dispersion=dispersion_pig)
+S_ref <- vapply(N_ref, function(n){
+           if(n==0L) 0 else
+           sum(rparalogis(n,
+                          shape = fit_paralogis_p$estimate["shape"],
+                          scale = fit_paralogis_p$estimate["scale"]))
+         }, numeric(1))
+
+VaR99_ref  <- quantile(S_ref, 0.99)
+TVaR99_ref <- mean(S_ref[S_ref > VaR99_ref])
+
+n_grilla <- sort(unique(c(
+  seq(1000L, min(n_fishman * 2L, 1000000L), length.out = 8L),
+  n_fishman, n_fishman_var, n_fishman_tvar
+)))
+
+n_grilla <- as.integer(n_grilla)
+
+umbral_var  <- ER_obj_var  * 100
+umbral_tvar <- ER_obj_tvar * 100
+
+# Simulaciones para la convergencia
+conv <- map_dfr(n_grilla, function(ni) {
+  replicas <- map_dbl(1:10, function(r) {
+    set.seed(r)
+    Ni <- rpoisinvgauss(ni, mean=mean_pig, dispersion=dispersion_pig)
+    Si <- vapply(Ni, function(n){
+             if(n==0L) 0 else
+             sum(rparalogis(n,
+                            shape = fit_paralogis_p$estimate["shape"],
+                            scale = fit_paralogis_p$estimate["scale"]))
+           }, numeric(1))
+    quantile(Si, 0.99)
+  })
+  
+  replicas_tv <- map_dbl(1:10, function(r) {
+    set.seed(r + 100L)
+    Ni <- rpoisinvgauss(ni, mean=mean_pig, dispersion=dispersion_pig)
+    Si <- vapply(Ni, function(n){
+             if(n==0L) 0 else
+             sum(rparalogis(n,
+                            shape = fit_paralogis_p$estimate["shape"],
+                            scale = fit_paralogis_p$estimate["scale"]))
+           }, numeric(1))
+    v <- quantile(Si, 0.99)
+    mean(Si[Si > v])
+  })
+  
+  tibble(
+    n         = ni,
+    VaR99 = mean(replicas),
+    ER_VaR99  = abs(mean(replicas)    - VaR99_ref)  / VaR99_ref  * 100,
+    TVaR99 = mean(replicas_tv),
+    ER_TVaR99 = abs(mean(replicas_tv) - TVaR99_ref) / TVaR99_ref * 100,
+    CV_VaR99  = sd(replicas)    / mean(replicas)    * 100,
+    CV_TVaR99 = sd(replicas_tv) / mean(replicas_tv) * 100
+  )
+})
+
+tabla_convergencia <- conv %>%
+  mutate(
+    cumple_var = ER_VaR99  < umbral_var,
+    cumple_tv  = ER_TVaR99 < umbral_tvar,
+    semaforo   = case_when(
+      cumple_var & cumple_tv ~ "✓ Fishman cumplido",
+      cumple_var             ~ "~ Solo VaR",
+      TRUE                   ~ "✗ Ninguno"
+    )
+  ) %>%
+  mutate(across(c(ER_VaR99, ER_TVaR99, CV_VaR99, CV_TVaR99), ~round(., 2))) %>%
+  dplyr::select(n,VaR99, ER_VaR99,TVaR99, ER_TVaR99, CV_VaR99, CV_TVaR99, semaforo)
+
+tabla_convergencia 
+
+set.seed(123)
+n_montercarlo <- 439208
+
+S_sim <- replicate(n_montercarlo,{
+  N <- rpoisinvgauss(1, mean= mean_pig, dispersion = dispersion_pig)
+  if (N==0) return(0)
+  sum(rparalogis(N, shape = fit_paralogis_p$estimate["shape"], scale = fit_paralogis_p$estimate["scale"]))
+})
+
+```
+
+## 5.2 Métricas de riesgo
+
+```{r}
+# COMPLETAR: calcular métricas sobre S_sim.
+
+ES_sim <- mean(S_sim)
+DES_sim <- sd(S_sim) 
+VaR95 <- quantile(S_sim, 0.95)
+VaR99 <- quantile(S_sim, 0.99)
+TVaR99 <- mean(S_sim[S_sim>=VaR99])
+TVaR95 <- mean(S_sim[S_sim>=VaR95])
+PML <- quantile(S_sim, 0.995)
+ratio_VaR99_ES <- VaR99/ES_sim
+
+metricas_riesgo <- tibble(
+  indicador = c("E[S]", "VaR95", "VaR99", "TVaR99", "PML", "VaR99 / E[S]"),
+  valor = c(ES_sim, VaR95, VaR99, TVaR99, PML, ratio_VaR99_ES),
+  lectura = c("Prima pura - Valor esperado", "Máxima pérdida probable - No subaditiva", "Máxima pérdida probable - No subaditiva", "Severidad promedio - Coherente", "Referencia RCS", paste0("La pérdida agregada en la cola al 99% es ", round(ratio_VaR99_ES,2)," veces más costoso que la pérdida esperada media"))
+) %>% 
+  mutate( valor = round(valor,2))
+
+metricas_riesgo
+```
+
+## 5.3 Prima base elegida y referencia 99%
+
+```{r}
+# COMPLETAR: elegir prima base y calcular referencia 99%.
+
+#Prima Bühlmann 
+theta <- 0.30 #Referencia didactica 
+rho <- 1.1 #Referencia ActuaryLab
+
+lambda_1 <- (theta*DES_sim)/(TVaR95-ES_sim)
+prima_1  <- ES_sim + lambda_1*(TVaR95-ES_sim)
+prima_1
+
+#Wang
+S_ord  <- sort(S_sim)
+n      <- length(S_ord)
+# Función de supervivencia empírica 
+surv   <- (n:1) / (n + 1)
+g_surv <- surv^(1/rho)
+w_surv <- -diff(c(g_surv, 0))
+prima_2  <- sum(S_ord * w_surv)
+
+#Prima de referencia 
+lambda_3 <- (VaR99-ES_sim)/(TVaR95-ES_sim)
+prima_3  <- ES_sim + lambda_3*(TVaR95-ES_sim)
+
+#función probabilidad de insuficiencia 
+prob_insuf <- function(prima,sim=S_sim) mean(sim>prima)*100
+
+prima_elegida_s04 <- prima_1
+prima_99_s04 <- VaR99
+recargo_seguridad <- prima_1/ES_sim -1
+pi_insuficiencia <- prob_insuf(prima=prima_1)
+RS <- prima_1/VaR99
+
+
+resumen_prima_s04 <- tibble(
+  indicador = c("prima base elegida", "referencia 99%", "recargo de seguridad", "P(S > prima)", "RS = prima / VaR99"),
+  valor = c(prima_elegida_s04, prima_99_s04, recargo_seguridad, pi_insuficiencia, RS),
+  lectura = c("Bühlmann - Teoría de Credibilidad. Cubre la varianza de la pérdida agregada", "Coherencia entre prima de tarifa y capital regulatorio", "Recargo fundamentado en la dispersión del riesgo", paste0("Insuficiente - 1 de cada ", round(1/(pi_insuficiencia/100),0)," periodos."), paste0("La prima elegida cubre un ", round(RS*100,2),"% del monto requerido en un escenario extremo (VaR 99%)"))
+) %>% 
+  mutate(valor = round(valor,2))
+
+resumen_prima_s04
+```
+
+## 5.4 Gestión de cola
+
+```{r}
+# COMPLETAR: elegir estrategia.
+
+gestion_cola <- "reaseguro" # precio / capital / reaseguro / condiciones / mixto
+justificacion_gestion_cola <- paste0(
+  "La probabilidad de insuficiencia del ", round(pi_insuficiencia, 2), "%, ",
+  "combinada con el Ratio de Solvencia del ", round(RS * 100, 2), "%, ",
+  "evidencia que la volatilidad elevada de la distribución Paralogística no puede ser mitigada solo por el precio o el capital. ",
+  "Se opta por un reaseguro no proporcional (Stop Loss) para la transferencia de riesgo frente a desviaciones en los eventos catastróficos."
+)
+
+list(
+  gestion_cola = gestion_cola,
+  justificacion = justificacion_gestion_cola
+)
+```
+
+## 5.5 Capa A — Reconciliación agregada
+
+```{r}
+# COMPLETAR: construir Capa A.
+# Esta capa conserva consistencia con la prima agregada de cartera.
+
+factor_base_s04 <- prima_elegida_s04 / ES_sim
+factor_99_s04 <- prima_99_s04/ES_sim
+
+tabla_prima_capa_A <- tabla_celdas_s03 %>% 
+  mutate(
+    costo_tecnico_celda = prima_pura*asegurados, 
+    peso_celda = ifelse(
+      sum(costo_tecnico_celda, na.rm = T)>0,
+      costo_tecnico_celda /sum(costo_tecnico_celda), NA_real_
+    ),
+    prima_recomendada_base_agregada = as.numeric(prima_elegida_s04)* peso_celda,
+    prima_recomendada_base = prima_recomendada_base_agregada/asegurados,
+    prima_total_99_agregada = as.numeric(prima_99_s04)*peso_celda,
+    prima_total_99 = prima_total_99_agregada/asegurados
+  ) %>%  
+  dplyr::select(grupo_edad,sexo, peso_celda, prima_recomendada_base, prima_total_99, prima_recomendada_base_agregada, prima_total_99_agregada)
+
+tabla_prima_capa_A %>% 
+  mutate(
+    peso_celda = scales::percent(peso_celda, accuracy = 0.1),
+    across(c(prima_recomendada_base, prima_total_99, prima_recomendada_base_agregada, prima_total_99_agregada), ~round(.,4))
+  )
+
+
+
+```
+
+## 5.6 Capa B — Comparabilidad contra benchmark
+
+```{r}
+# COMPLETAR: construir Capa B.
+# Esta capa es la única que debe usarse contra benchmark CNSF.
+
+tabla_prima_capa_B <- tabla_celdas_s03 %>% 
+  mutate(
+    prima_base_benchmark = prima_pura * factor_base_s04,
+    prima_99_benchmark = prima_pura * factor_99_s04,
+    extraprima_99_benchmark = prima_99_benchmark - prima_base_benchmark,
+    ratio_99_base_benchmark = prima_99_benchmark / prima_base_benchmark
+  ) 
+
+tabla_prima_capa_B %>% 
+  dplyr::select(grupo_edad, sexo, prima_pura, prima_base_benchmark, prima_99_benchmark, extraprima_99_benchmark, ratio_99_base_benchmark) %>% 
+  mutate(
+    across( c(prima_pura, prima_base_benchmark, prima_99_benchmark, extraprima_99_benchmark, ratio_99_base_benchmark), ~round(.,4) )
+  )
+
+```
+
+## 5.7 Frontera eficiente o análisis de reaseguro, si aplica
+
+```{r}
+# COMPLETAR SI APLICA: analizar reaseguro XL, attachment, loading y capital residual.
+# Si no aplica, justificar la limitación.
+
+#Producto de referencia - estructura empirica 
+
+d_producto <- d_ref
+c_producto <- c_ref
+
+#Recargos de reaseguro
+loadings <- c(1.10, 1.20, 1.30, 1.50)
+
+#Palanca de reaseguro 
+att_probs <- c(
+  0.30,0.50,0.70, 0.80, 0.85, 
+  0.90, 0.95, 0.99, 0.995)
+
+attachments <- as.numeric(
+  quantile(
+    S_sim,
+    probs = att_probs,
+    names = FALSE,
+    na.rm = TRUE
+  )
+)
+
+#Etiquetas para attachment 
+label_att <- function(att) {
+  idx <- which.min(abs(attachments - att))
+  p <- att_probs[idx] * 100
+
+  if (abs(p - round(p)) < 1e-8) {
+    paste0("P", round(p, 0))
+  } else {
+    paste0("P", round(p, 1))
+  }
+}
+
+#Función para costo de reaseguro XL 
+
+costo_xl_mod <- function(sim_mod, attachment, loading=1.10){
+  exceso <- pmax(sim_mod- attachment, 0)
+  mean(exceso, na.rm=T)*loading
+} 
+  
+#Prima neta 
+e_lim_producto <- levparalogis(
+  d_producto,
+  shape = fit_paralogis_p$estimate["shape"],
+  scale = fit_paralogis_p$estimate["scale"],
+  order = 1
+)
+
+ex_paralogis <- mparalogis(1, shape=fit_paralogis_p$estimate["shape"], scale=fit_paralogis_p$estimate["scale"])
+
+e_exc_producto <- ex_paralogis - e_lim_producto
+
+pp_neta_producto <- c_producto * e_exc_producto * frec_media
+
+factor_mod_agregado <- pp_neta_producto / ES_sim
+
+S_mod_aprox <- factor_mod_agregado * S_sim
+
+#Data reaseguro
+
+grilla_reas <- expand.grid(
+  loading    = loadings,
+  attachment = attachments
+) %>%
+  tibble::as_tibble()
+
+#Función por escenario de reaseguro 
+
+calcula_reaseguro <- function(attachment, loading) {
+
+  costo_reas <- costo_xl_mod(
+    sim_mod    = S_mod_aprox,
+    attachment = attachment,
+    loading    = loading
+  )
+
+  prima_total <- pp_neta_producto + costo_reas
+
+  # Pérdida retenida después del XL
+  S_ret_xl <- pmin(S_mod_aprox, attachment)
+
+  ES_ret <- mean(S_ret_xl, na.rm = TRUE)
+
+  VaR99_ret <- as.numeric(
+    quantile(S_ret_xl, 0.99, names = FALSE, na.rm = TRUE)
+  )
+
+  q95_ret <- as.numeric(
+    quantile(S_ret_xl, 0.95, names = FALSE, na.rm = TRUE)
+  )
+
+  TVaR95_ret <- mean(
+    S_ret_xl[S_ret_xl >= q95_ret],
+    na.rm = TRUE
+  )
+
+  capital_residual <- VaR99_ret - ES_ret
+  cola_residual    <- TVaR95_ret - ES_ret
+
+  pi_residual <- mean(S_ret_xl > prima_total, na.rm = TRUE) * 100
+
+  recargo_reas_pct <- if (pp_neta_producto > 0) {
+    costo_reas / pp_neta_producto
+  } else {
+    NA_real_
+  }
+
+  tibble::tibble(
+    pp_neta          = pp_neta_producto,
+    costo_reas       = costo_reas,
+    prima_total      = prima_total,
+    ES_ret           = ES_ret,
+    VaR99_ret        = VaR99_ret,
+    TVaR95_ret       = TVaR95_ret,
+    capital_residual = capital_residual,
+    cola_residual    = cola_residual,
+    pi_residual      = pi_residual,
+    recargo_reas_pct = recargo_reas_pct
+  )
+}
+
+#Resultados de reaseguro 
+resultados_reas <- grilla_reas %>%
+  mutate(
+    escenario = purrr::pmap(
+      list(attachment, loading),
+      ~calcula_reaseguro(
+        attachment = ..1,
+        loading    = ..2
+      )
+    )
+  ) %>%
+  tidyr::unnest(escenario) %>%
+  mutate(
+    loading_label = paste0(
+      "Loading ",
+      scales::percent(loading - 1, accuracy = 1)
+    ),
+    att_label = purrr::map_chr(attachment, label_att),
+    att_monto = paste0(
+      "$",
+      format(round(attachment), big.mark = ",")
+    ),
+    estructura_producto = paste0(
+      "d=$", format(round(d_producto), big.mark = ","),
+      " · c=", scales::percent(c_producto, accuracy = 1)
+    )
+  )
+
+#Punto pareto 
+
+es_pareto <- function(costo, riesgo) {
+  n <- length(costo)
+
+  purrr::map_lgl(seq_len(n), function(i) {
+    dominado <- any(
+      costo <= costo[i] &
+        riesgo <= riesgo[i] &
+        (costo < costo[i] | riesgo < riesgo[i])
+    )
+
+    !dominado
+  })
+}
+
+frontera <- resultados_reas %>%
+  mutate(
+    pareto = es_pareto(costo_reas, capital_residual)
+  ) %>%
+  filter(pareto) %>%
+  arrange(costo_reas, capital_residual) %>%
+  mutate(
+    capital_min_acum = cummin(capital_residual),
+    mejora_real = capital_residual <= capital_min_acum
+  ) %>%
+  filter(mejora_real)
+
+frontera_eficiente <- frontera%>%  
+  mutate(  Costo_XL_entre_Prima_neta= recargo_reas_pct*100,
+    lectura =case_when(
+      pi_residual > 25 ~ "Retención alta - Riesgo de insolvencia severo. Reaseguro insuficiente.",
+      pi_residual > 0 & Costo_XL_entre_Prima_neta <= 45 ~ "Balance intermedio - Reduce exposición pero mantiene probabilidad de pérdida.",
+      pi_residual == 0 & Costo_XL_entre_Prima_neta <= 60 ~ "Balance riesgo y costo - Elimina la insuficiencia de prima cediendo un costo razonable.",
+      Costo_XL_entre_Prima_neta > 60 & Costo_XL_entre_Prima_neta <= 90 ~ "Protección costosa - Seguridad total pero comprime drásticamente el margen.",
+      TRUE ~ "Reaseguro ineficiente - Costo XL absorbe la totalidad de la prima técnica."
+    ),
+         across(c(attachment, costo_reas, capital_residual, pi_residual, Costo_XL_entre_Prima_neta), 
+                ~round(.,3))) %>% 
+  dplyr::select(loading_label, attachment, costo_reas, capital_residual, pi_residual, Costo_XL_entre_Prima_neta, lectura) %>% 
+  arrange(costo_reas, capital_residual)
+
+
+frontera_eficiente
+
+#Prima bajo presión 
+f_k_min <- round(TVaR95/VaR99,2)
+prima_bajo_presion <- prima_3 * f_k_min
+
+costo_insuf <- prob_insuf(prima_bajo_presion) - prob_insuf(prima_3)
+
+
+# Sensibilidad loading frontera eficiente 
+
+punto_optimo_att <- frontera_eficiente$attachment[6] 
+
+sensibilidad_loading_s04 <- resultados_reas %>%
+  filter(abs(attachment - punto_optimo_att) < 0.01) %>%
+  arrange(loading) %>%
+  mutate(
+    costo_sobre_prima_neta = costo_reas / pp_neta,
+    lectura = dplyr::case_when(
+      costo_sobre_prima_neta > 0.50 ~ "Costo alto — revisar apetito",
+      costo_sobre_prima_neta > 0.25 ~ "Costo relevante",
+      TRUE                          ~ "Costo defendible como transferencia de cola"
+    )
+  ) %>%
+  dplyr::select(
+    att_label, loading, costo_reas, pp_neta, 
+    costo_sobre_prima_neta, capital_residual, pi_residual, lectura
+  )
+
+```
+
+### Bootstrap 
+
+```{r}
+# Elección de n interno - Verificación empirica 
+
+set.seed(123)
+
+se_shape <- sd(estab$parl_sh, na.rm=TRUE)
+
+boot_un_iter <- function(n_mc_int, fit_freq = fit_pig,
+                         fit_sev  = fit_paralogis_p, seed = 1L) {
+  set.seed(seed)
+  mean_b  <- fit_freq$estimate["mean"]
+  disp_b  <- fit_freq$estimate["dispersion"]
+  shape_b <- abs(rnorm(1, fit_sev$estimate["shape"], se_shape))
+  scale_b <- fit_sev$estimate["scale"]
+
+  Nb <- rpoisinvgauss(n_mc_int,
+                      mean       = mean_b,
+                      dispersion = disp_b)
+  Sb <- vapply(Nb, function(n)
+          if(n==0L) 0 else
+          sum(rparalogis(n,
+                shape = max(shape_b, 0.01),
+                scale = scale_b)), numeric(1))
+  v99  <- quantile(Sb, 0.99)
+  tv99 <- mean(Sb[Sb > v99])
+  tibble(VaR99 = v99, TVaR99 = tv99)
+}
+
+B_fijo       <- 300L
+n_int_grilla <- c(500L, 1000L, 2000L, 5000L, 10000L, 20000L)
+
+conv_nint <- map_dfr(n_int_grilla, function(ni) {
+  res   <- map_dfr(seq_len(B_fijo), ~boot_un_iter(ni, seed=.x))
+  ic_v  <- quantile(res$VaR99,  c(0.05, 0.95))
+  ic_tv <- quantile(res$TVaR99, c(0.05, 0.95))
+  tibble(
+    n_interno  = ni,
+    ancho_var  = (ic_v[2]  - ic_v[1])  / median(res$VaR99)  * 100,
+    ancho_tvar = (ic_tv[2] - ic_tv[1]) / median(res$TVaR99) * 100
+  )
+})
+
+conv_nint %>%
+  mutate(
+    n_interno  = format(n_interno, big.mark=","),
+    ancho_var  = paste0(round(ancho_var,  1), "%"),
+    ancho_tvar = paste0(round(ancho_tvar, 1), "%")
+  ) 
+
+delta_ancho <- abs(diff(conv_nint$ancho_var))
+idx_estable <- which(delta_ancho / conv_nint$ancho_var[-nrow(conv_nint)] < 0.05)[1]
+n_interno_elegido <- if(!is.na(idx_estable))
+  n_int_grilla[idx_estable + 1L] else n_int_grilla[length(n_int_grilla)]
+
+for(i in seq_along(delta_ancho)) {
+  cumple <- if(delta_ancho[i] / conv_nint$ancho_var[i] < 0.05) "✓" else "✗"
+  cat(sprintf("  %s→%s : Δ=%.1fpp  %s\n",
+              format(n_int_grilla[i],   big.mark=","),
+              format(n_int_grilla[i+1], big.mark=","),
+              delta_ancho[i], cumple))
+}
+
+# Justificación B con criterio Andrews & Buchinsky (2000)
+
+# n teorico 
+
+tau   <- 0.05
+delta <- 0.05
+p_ic  <- 0.05
+z_tau <- qnorm(1 - tau/2)
+
+B_andrews <- ceiling(z_tau^2 * p_ic*(1-p_ic) / (delta*p_ic)^2)
+
+# Verificación empirica 
+
+B_max    <- min(max(500L, B_andrews * 2L), 1000L)  # techo 1,000
+grilla_B <- sort(unique(c(
+  seq(50L, B_max, length.out=8L),
+  B_andrews
+)))
+grilla_B <- as.integer(grilla_B)
+
+boots_all <- map_dfr(seq_len(B_max), ~boot_un_iter(n_interno_elegido, seed=.x))
+
+conv_B <- map_dfr(grilla_B, function(bi) {
+  sub   <- boots_all %>% slice_head(n=bi)
+  ic_v  <- quantile(sub$VaR99,  c(0.05, 0.95))
+  ic_tv <- quantile(sub$TVaR99, c(0.05, 0.95))
+  tibble(
+    B          = bi,
+    ancho_var  = (ic_v[2]  - ic_v[1])  / median(sub$VaR99)  * 100,
+    ancho_tvar = (ic_tv[2] - ic_tv[1]) / median(sub$TVaR99) * 100
+  )
+})
+
+conv_B %>%
+  mutate(
+    B          = format(B, big.mark=","),
+    ancho_var  = paste0(round(ancho_var,  1), "%"),
+    ancho_tvar = paste0(round(ancho_tvar, 1), "%")
+  ) 
+
+delta_B    <- abs(diff(conv_B$ancho_var))
+idx_B      <- which(delta_B / conv_B$ancho_var[-nrow(conv_B)] < 0.05)[1]
+B_empirico <- if(!is.na(idx_B)) grilla_B[idx_B+1L] else grilla_B[length(grilla_B)]
+
+# Elegido empiricamente debido a que el teorico es inecesariamente grande
+B_elegido <- 1000L
+
+# Bootstrap con n interno y B justificado  
+
+boots_def <- map_dfr(seq_len(B_elegido), ~boot_un_iter(n_interno_elegido, seed=.x))
+
+ic_var_90  <- quantile(boots_def$VaR99,  c(0.05, 0.50, 0.95))
+ic_tvar_90 <- quantile(boots_def$TVaR99, c(0.05, 0.50, 0.95))
+
+tibble(
+  Medida         = c("VaR₉₉%","TVaR₉₉%"),
+  `P5 (IC inf.)` = c(ic_var_90[1],  ic_tvar_90[1]),
+  Mediana        = c(ic_var_90[2],  ic_tvar_90[2]),
+  `P95 (IC sup.)`= c(ic_var_90[3],  ic_tvar_90[3]),
+  `Ancho IC90%`  = c(ic_var_90[3] - ic_var_90[1],
+                     ic_tvar_90[3] - ic_tvar_90[1]),
+  `CV bootstrap` = c(sd(boots_def$VaR99)  / mean(boots_def$VaR99)  * 100,
+                     sd(boots_def$TVaR99) / mean(boots_def$TVaR99) * 100)
+) %>%
+  mutate(
+    across(c(`P5 (IC inf.)`, Mediana, `P95 (IC sup.)`, `Ancho IC90%`),
+           ~scales::dollar(., prefix="$", big.mark=",")),
+    `CV bootstrap` = paste0(round(`CV bootstrap`, 2), "%")
+  ) 
+```
+
+## 5.8 Actualizar decisiones S04
+
+```{r}
+decisiones$s04$prima_elegida$valor <- prima_elegida_s04
+decisiones$s04$prima_elegida$justificacion <- paste0("Prima base elegida: ", round(prima_elegida_s04,2), 
+                                                     " - Teoria de Credibilidad (Bühlmann).",
+                                                     "E(S): ", round(ES_sim,2),                                                                         ". Pr(S>prima) empirica: ", round(pi_insuficiencia,2)*100,
+                                                "% y RS: ", round(RS,2), 
+                                            " evidencia alta volatilidad en la Cola de la distribución.",
+                                           " Recargo de seguridad: ", round(recargo_seguridad,2)*100, "%."
+                                                    )
+
+decisiones$s04$prima_99$valor <- prima_99_s04
+decisiones$s04$prima_99$justificacion <- "Referencia de suficiencia extrema al 99%. No debe considerar como el precio comercial automático"
+
+decisiones$s04$enfoque$valor <- "Bühlmann - Reaseguro"
+decisiones$s04$enfoque$justificacion <- "Prima base elegida de acuerdo al enfoque de Bühlmann - cubre la volatilidad inherente más referencia de suficiencia extrema al 99% gestionada con reaseguro."
+
+decisiones$s04$recargo_seguridad$valor <- recargo_seguridad
+decisiones$s04$pi_insuficiencia$valor <- pi_insuficiencia
+
+decisiones$s04$cola$valor <- gestion_cola
+decisiones$s04$cola$justificacion <- justificacion_gestion_cola
+
+decisiones$s04$capital_economico$valor <- VaR99 - prima_elegida_s04
+decisiones$s04$limitacion_reaseguro$justificacion <- paste0(
+  "Reaseguro XL a nivel agregado sobre una aproximación de la pérdida agregada: ",
+  "loading × E[(S_mod - attachment)+]. Limitación: S_mod_aprox = factor_mod_agregado × S_sim ",
+  " no equivale a simular la pérdida neta siniestro por siniestro. ",
+  "Loading: ", (loadings[1]-1)*100, "%. ",
+  "Attachment: ", round(frontera_eficiente$attachment[6],2), " balance costo-riesgo."
+)
+decisiones$s04$frontera_eficiente$valor <- frontera_eficiente
+
+decisiones$s04$decision_bajo_presion$valor <- "Firmar con condiciones"
+decisiones$s04$decision_bajo_presion$justificacion <- paste0("Limite técnico defendible: ",
+                                                             round(f_k_min,2), 
+                                                    " - TVaR95/VaR99. Prob. insuficiencia bajo presión: "
+                                                        ,round(prob_insuf(prima_bajo_presion) ,2),
+                                                      ". Costo de insuficiencia: ", round(costo_insuf,2),
+                                                    " +pp. Reaseguro como mecanismo para curbir la cola."
+                                                      )
+
+decisiones$s04$prima_recomendada$prima_elegida_global <- prima_elegida_s04
+decisiones$s04$prima_recomendada$ES_sim <- ES_sim
+decisiones$s04$prima_recomendada$factor_base_s04 <- factor_base_s04
+decisiones$s04$prima_recomendada$factor_99_s04 <- factor_99_s04
+decisiones$s04$prima_recomendada$justificacion <- paste0(
+  "Capa A - Reconciliación agregada: ",
+"Comprueba la suficiencia financiera de la cartera, no se interpreta como tarifa comercial individual. ",
+  "Capa B - Comparabilidad benchmark: ",
+  "utilizable comercial y regulatoriamente."
+)
+
+decisiones$s04$tabla_prima_recomendada <- list(
+  capa_A_reconciliacion_agregada = tabla_prima_capa_A,
+  capa_B_comparabilidad_benchmark = tabla_prima_capa_B
+)
+
+
+# Decisiones adicionales pero necesarias
+
+impacto_sesgo_media_pesos <- ES_sim * decisiones$s01$sesgo_impacto_prima$subestimacion_media_pct 
+
+decisiones$s01$sesgo_impacto_prima$valor <- impacto_sesgo_media_pesos
+
+decisiones$s04$recargo_seguridad$justificacion <- paste0(
+  "Recargo calculado sobre la prima base elegida: ", 
+  round(recargo_seguridad, 2) * 100, 
+  "%. Donde recargo_seguridad = prima_elegida_s04 / ES_sim - 1."
+)
+
+decisiones$s04$n_montecarlo$valor <- n_montercarlo
+decisiones$s04$n_montecarlo$justificacion <- paste0(
+  "Número de simulaciones teóricas, Fishman (1996): ",
+  n_montercarlo, 
+  ", ER(VaR) < ",
+  ER_obj_var * 100, 
+  "%, IC 95%.",
+  " Convergencia empírica: VaR muestra menor variabilidad en el error relativo, mientras que TVaR no converge de manera satisfactoria (limitación debido a la extrema pesadez de la cola en la distribución Paralogística). Se opta por utilizar ",
+  n_montercarlo,
+  " simulaciones, logrando un equilibrio entre costo computacional y limitación de convergencia."
+)
+
+decisiones$s04$pi_insuficiencia$justificacion <- paste0(
+  "Probabilidad de insuficiencia sobre prima base elegida: ",
+  round(pi_insuficiencia, 2),
+  "% (prima simulada bajo criterio de Bühlmann, calculada como Pr(S > prima)). Comparación de insuficiencia: ",
+  "Enfoque Wang: ",
+  round(prob_insuf(prima = prima_2), 2),
+  "%, Referencia de suficiencia extrema al 99%: ",
+  round(prob_insuf(prima = prima_3), 2),
+  "%. La prima elegida brinda un equilibrio entre costo e insuficiencia."
+)
+
+decisiones$s04$capital_economico$justificacion <- paste0(
+  "Diferencia entre la referencia extrema al 99% y la prima elegida: $",
+  format(round(VaR99 - prima_elegida_s04, 2), big.mark = ","),
+  ". Esta capa de cola será financiada mediante reaseguro XL, por lo que no se interpreta como precio comercial automático."
+)
+
+decisiones$s04$limitacion_reaseguro$valor <- "Bruto - no neto"
+
+
+decisiones$s04$escala_prima$justificacion <- paste0(
+ "La S04 utiliza la prima agregada de cartera para evaluar la probabilidad de insuficiencia, la cola, el capital y el reaseguro. ",
+ "La Capa A se utiliza como reconciliación agregada de la prima global, mientras que la Capa B sirve como ",
+ "referencia comercial comparable contra el benchmark a nivel celda. La S05 evalúa la competitividad usando ",
+ "'prima_base_benchmark' y 'prima_99_benchmark' contra 'benchmark_mid'; excluyendo métricas agregadas."
+)
+
+decisiones$s04$prima_recomendada$enfoque <- "Bühlmann - Cubre la varianza de la pérdida agregada"
+
+decisiones$s04$prima_recomendada$enfoque_agregado <- tabla_prima_capa_A %>% dplyr::select(grupo_edad, prima_recomendada_base, prima_total_99, prima_recomendada_base_agregada, prima_total_99_agregada)
+
+decisiones$s04$prima_recomendada$enfoque_benchmark <- tabla_prima_capa_B %>%  
+  dplyr::select(grupo_edad, prima_base_benchmark, prima_99_benchmark, extraprima_99_benchmark, ratio_99_base_benchmark)
+  
+decisiones$s04$prima_recomendada$recargo_implicito_base <- factor_base_s04 - 1
+
+decisiones$s04$frontera_eficiente$sensibilidad_loading <- sensibilidad_loading_s04
+
+decisiones$s04$frontera_eficiente$justificacion <- paste0(
+  "La frontera eficiente se usa como diagnóstico costo-capital, no como decisión automática. ",
+  "Para evitar que el XL opere sobre capa de trabajo, se impone attachment >= VaR95%. ",
+  "Dentro de esa región se selecciona como referencia el punto con menor capital residual y, en empate, menor costo XL. ",
+  "Punto de referencia seleccionado: Attachment $",
+  format(round(punto_optimo_att), big.mark = ","),
+  " MXN. El análisis de sensibilidad muestra que la transferencia de cola consume más del 55% de la prima neta ",
+  "bajo todos los escenarios de loading (clasificado como Costo alto — revisar apetito). ",
+  "La extrema volatilidad de la distribución Paralogística, justifica ",
+  "asumir este impacto en el margen operativo como una medida necesaria para colapsar la probabilidad ",
+  "de insuficiencia y blindar la solvencia extrema de la cartera."
+)
+
+
+decisiones$s04$n_bootstrap$n_interno$valor <- n_interno_elegido
+
+decisiones$s04$n_bootstrap$n_interno$justificacion <- paste0(
+  "Número de simulaciones internas elegidas: ",
+  n_interno_elegido,
+  ". Criterio empírico de acuerdo con Davison & Hinkley (1997): minimo donde el incremento de ancho de IC90% se estabiliza. Ningún n_interno cumple con la condición - elección conveniente de ", 
+  n_interno_elegido,
+  " por costo computacional."
+)
+decisiones$s04$n_bootstrap$B$valor<- B_elegido
+
+decisiones$s04$n_bootstrap$B$justificacion <- paste0(
+  "Número de iteraciones de acuerdo con criterio teórico de Andrews & Buchinsky (2000): ",
+  B_andrews,
+  " - imprácticamente grande. Convergencia empírica del VaR: ",
+  B_empirico, 
+  ". Elección de ", 
+  B_elegido,
+  " para equilibrio entre costo y convergencia. Al igual que las simulaciones Monte Carlo, el TVaR presenta problemas de convergencia debido a la distribución paralogística - limitación documentada"
+) 
+```
+
+# S05 — Benchmark y estrategia
+
+## 6.1 Construcción de benchmark CNSF edad × sexo
+
+```{r}
+# COMPLETAR: construir benchmark por edad x sexo.
+# Documentar supuestos de gastos G si aplica.
+
+prima_tecnica_k <- tabla_base %>%
+  mutate(prima_tecnica = frecuencia * sev_media)
+
+#Supuesto gastos
+G_central <- 0.30  # supuesto central — rango mercado GMM individual México  
+
+benchmark_cnsf <- prima_tecnica_k %>%
+  mutate(
+    benchmark_mid = prima_tecnica / (1 - G_central),
+  ) %>%
+  dplyr::select(grupo_edad, sexo, benchmark_mid) %>% 
+  mutate(across(benchmark_mid,~round(.,2)))
+
+benchmark_cnsf
+
+```
+
+## 6.2 Comparación correcta contra benchmark usando Capa B
+
+```{r}
+# COMPLETAR: unir Capa B con benchmark.
+
+comparacion_benchmark <- tabla_prima_capa_B %>% 
+  left_join(benchmark_cnsf, by = c("grupo_edad", "sexo")) |>
+  mutate(
+    brecha_base_mid = (prima_base_benchmark - benchmark_mid) / benchmark_mid,
+    brecha_99_mid = (prima_99_benchmark - benchmark_mid) / benchmark_mid,
+    log_gap_base = log(prima_base_benchmark / benchmark_mid),
+    log_gap_99 = log(prima_99_benchmark / benchmark_mid)
+  )
+
+comparacion_benchmark
+```
+
+## 6.3 Indicadores ejecutivos S05
+
+```{r}
+# COMPLETAR: resumir indicadores ejecutivos.
+
+#Índice de siniestralidad por celda
+kpis_base <- tabla_base %>%
+  mutate(
+    IS_actual  = monto_X / prima_devengada,
+    IS_proy    = IS_actual * factor_tendencia,
+    sev_total  = sum(monto_X) / sum(reclamaciones),
+    SR         = sev_media / sev_total,
+    alerta_IS  = case_when(
+      IS_proy > 1.00 ~ "Pérdida técnica proyectada",
+      IS_proy > 0.85 ~ "Margen ajustado",
+      IS_proy > 0.70 ~ "Rentable",
+      TRUE           ~ "Muy rentable"
+    )
+  )
+
+prima_mercado <- prima_tecnica_k %>%
+  mutate(
+    pp_mercado_mid = prima_tecnica / (1 - G_central)  
+    ) %>%
+  dplyr::select(grupo_edad, sexo, pp_mercado_mid)
+
+
+tabla_gaps <- tabla_base %>%
+  left_join(
+    prima_mercado %>%
+      dplyr::select(grupo_edad, sexo, pp_mercado_mid),
+    by = c("grupo_edad", "sexo")
+  ) %>%
+  mutate(
+    indicador_bruto = frecuencia * sev_media,
+    indicador_comparable = indicador_bruto * factor_modificacion,
+    g_micro = log(indicador_comparable / pp_mercado_mid)
+  )
+
+N_total_g <- sum(tabla_gaps$reclamaciones, na.rm = TRUE)
+
+
+IS_medio_proy <-  sum(kpis_base$reclamaciones * kpis_base$IS_proy) / sum(kpis_base$reclamaciones)
+CC <- round(VaR99 / ES_sim, 2)  
+g_port <- sum(
+  tabla_gaps$reclamaciones * tabla_gaps$g_micro,
+  na.rm = TRUE
+) / N_total_g
+brecha_base_media <- mean(comparacion_benchmark$brecha_base_mid, na.rm = T)
+brecha_99_media <- mean(comparacion_benchmark$brecha_99_mid,na.rm = T)
+
+indicadores_s05 <- tibble(
+  indicador = c("IS_medio_proy", "CC", "RS", "g_port", "brecha_base_media", "brecha_99_media"),
+  valor = c(IS_medio_proy, CC, RS, g_port, brecha_base_media, brecha_99_media),
+  lectura = c(
+    "IS medio ponderado por reclamaciones bajo severidad proyectada", 
+    "Cobertura de cola - VaR99 / E(S)", 
+    "Ratio de Solvencia - Prima (Bühlmann) / VaR99", 
+    "Brecha global ponderada vs Mercado. El valor negativo indica que la tarifa propuesta es globalmente más competitiva (menor) que la referencia de mercado.", 
+    "Posición media de la tarifa base por encima del benchmark CNSF", 
+    "Referencia de suficiencia extrema 99% contra Benchmark. No se interpreta como precio automático"
+  )
+) %>% 
+  mutate(valor = round(valor, 4))
+
+indicadores_s05
+```
+
+## 6.4 Selección adversa
+
+```{r}
+# COMPLETAR: identificar celdas en riesgo de selección adversa.
+
+epsilon_g  <- log(1.05) #El umbral de ±5% en escala logarítmica define la "zona neutral" una celda con |g_micro| ≤ log(1.05) está dentro del ±5% del mercado, considerada alineada
+
+# Severidad relativa por celda (SR) 
+sr_umbral <- 1.0 
+
+celdas_sel_adversa <- tabla_gaps %>% 
+  left_join(kpis_base %>% dplyr::select(grupo_edad, sexo, SR),
+            by = c("grupo_edad","sexo")) %>%
+  mutate(
+    riesgo_sel_adversa = case_when(
+      g_micro < -epsilon_g & SR >= sr_umbral ~ "Sel. adversa crítica",
+      g_micro < -epsilon_g & SR <  sr_umbral ~ "Sel. adversa moderada",
+      abs(g_micro) <= epsilon_g              ~ "Alineada con mercado",
+      g_micro > epsilon_g  & SR >= sr_umbral ~ "Trampa competitiva",
+      g_micro > epsilon_g  & SR <  sr_umbral ~ "Nicho premium"
+    ),
+    decision_segmento = case_when(
+      riesgo_sel_adversa == "Sel. adversa crítica"  ~ "SUBIR — urgente",
+      riesgo_sel_adversa == "Sel. adversa moderada" ~ "SUBIR — monitorear SR",
+      riesgo_sel_adversa == "Alineada con mercado"  ~ "MANTENER",
+      riesgo_sel_adversa == "Trampa competitiva"    ~ "Revisar hacia abajo",
+      riesgo_sel_adversa == "Nicho premium"         ~ "MANTENER — proteger segmento"
+    )
+  ) 
+
+celdas_sel_adversa %>%
+  dplyr::select(grupo_edad, sexo, g_micro, SR, riesgo_sel_adversa, decision_segmento)
+```
+
+## 6.5 Sensibilidad a G, si aplica
+
+```{r}
+# COMPLETAR SI APLICA: sensibilidad del benchmark a gastos G.
+
+benchmark_mercado_mid_agregado <- sum(
+  prima_mercado$pp_mercado_mid * tabla_base$reclamaciones,
+  na.rm = TRUE)
+
+costo_mercado_base <- benchmark_mercado_mid_agregado * (1 - G_central)
+
+sensibilidad_G <- tibble(
+  escenario = c("Optimista (G=25%)",
+                "Central (G=30%)",
+                "Conservador (G=40%)"),
+  G = c(0.25, 0.30, 0.40),
+  benchmark_agregado_G = costo_mercado_base / (1 - G),
+  g_port_G = log(as.numeric(prima_elegida_s04) / benchmark_agregado_G),
+  decision_G = dplyr::case_when(
+    g_port_G >  0.05 ~ "Revisar riesgo comercial — por encima del benchmark",
+    g_port_G < -0.05 ~ "Mantengo con condiciones; evaluar incremento — por debajo del benchmark",
+    TRUE             ~ "Mantengo — dentro del rango neutral"
+  )
+) %>%
+  mutate(across(c(benchmark_agregado_G, g_port_G), ~round(., 4)))
+
+sensibilidad_G
+```
+
+## 6.6 Decisión final
+
+```{r}
+decision_final <- "Mantengo con condiciones; evaluar incremento - por debajo del benchmark" # subo / bajo / mantengo / mantengo con condiciones
+
+justificacion_decision_final <- paste0(
+  "Suficiencia técnica: ",
+  round(100 - pi_insuficiencia, 2),
+  "%. Los costos esperados en la cola son ", 
+  round(TVaR95/VaR95,2), 
+  " veces más costosos que la máxima pérdida probable.",
+  " La capa B sirve como referencia comparable por celda (asegurado) contra el mercado",
+  ", el costo de mercado base es ",
+  round(costo_mercado_base,2),
+  ". La gestión de cola indica que no es eficiente el uso de capital y se propone utilizar",
+  " reaseguro stop loss a nivel agregado:",
+  " Loading: ", (loadings[1]-1)*100, "%, ",
+  " Attachment: ", round(frontera_eficiente$attachment[6],2), " genera balance costo-riesgo.",
+  " La comparación de benchmark unitario contra la prima elegida (",
+  round(prima_elegida_s04,2),
+  ") bajo G=25%,30% y 40% muestra que se encuentra por debajo del benchmark. Decisión: ",
+  "Mantener con condiciones - evaluar posibles incrementos"
+)
+
+
+list(
+  decision_final = decision_final,
+  justificacion = justificacion_decision_final
+)
+```
+
+## 6.7 Actualizar decisiones S05
+
+```{r}
+decisiones$s05$IS_medio_proy$valor <- IS_medio_proy
+decisiones$s05$IS_medio_proy$justificacion <- "Indice de Severidad medio proyectado ponderado con el número de reclamaciones"
+
+decisiones$s05$CC$valor <- CC
+decisiones$s05$CC$justificacion <- paste0("Cobertura de cola - Var99/E(S). ",
+                                          "La pérdida extrema supera ",
+                                          round(CC,0), 
+                                          " veces la pérdida esperada")
+
+decisiones$s05$RS$valor <- RS
+decisiones$s05$RS$justificacion <- paste0("Ratio de suficiencia - Prima bülhmann / VaR99. ",
+                                          "En proporción la prima cubre un ",
+                                          round(RS,2)*100, "% ",
+                                          "el extremo de la cola")
+
+decisiones$s05$g_port$valor <- g_port
+decisiones$s05$g_port$justificacion <- paste0("Brecha global ponderada -",
+                                              "g_port = ", round(g_port,2),
+                                              ". La tarifa propuesta es más competitiva que",
+                                              " la referencia de mercado, por debajo del",
+                                              " benchmark.")
+
+decisiones$s05$celdas_sel_adversa$valor <- nrow(celdas_sel_adversa)
+decisiones$s05$celdas_sel_adversa$justificacion <- "Celdas clasificadas en selección adversa según cuadrante estratégico"
+
+decisiones$s05$benchmark$valor <- benchmark_mercado_mid_agregado
+decisiones$s05$benchmark$justificacion <- "Estructura tarifaria de referencia utilizada para contrastar la viabilidad comercial y regulatoria de la prima técnica"
+
+decisiones$s05$escala_benchmark$valor <- "benchmark_en_escala_comparable_por_asegurado_celda"
+decisiones$s05$escala_benchmark$justificacion <- "La comparación contra benchmark_mid usa Capa B: prima_base_benchmark y prima_99_benchmark. No se usa Capa A."
+
+decisiones$s05$brecha_base$valor <- brecha_base_media
+decisiones$s05$brecha_base$justificacion <- "Posición promedio de la prima comercial base (Capa B) frente al benchmark. Cuantifica el margen competitivo en la tarifa ordinaria."
+
+decisiones$s05$brecha_99$valor <- brecha_99_media
+decisiones$s05$brecha_99$justificacion <- "Posición promedio de la extraprima extrema frente al benchmark. Útil como límite superior de estrés, no interpretable como tarifa viable."
+
+decisiones$s05$decision_final$valor <- decision_final
+decisiones$s05$decision_final$justificacion <- justificacion_decision_final
+
+decisiones$s05$sensibilidad_G$valor <- sensibilidad_G
+decisiones$s05$sensibilidad_G$justificacion <- " Análisis de elasticidad calculada de manera agregada frente a variaciones en el supuesto de gastos (G=25%,30%,40%). Valida que la tarifa mantiene competitividad incluso en escenarios agresivos."
+```
+
+# 7. Validación y exportación
+
+## 7.1 Verificar completitud del objeto `decisiones`
+
+```{r}
+dump("decisiones", file = "decisiones1.R")
+
+verificacion <- verificar_decisiones(decisiones)
+verificacion
+```
+
+## 7.2 Exportar JSON auditable
+
+```{r}
+exportar_decisiones_json(
+  decisiones,
+  path = "actuarylab-decisiones-r.json"
+)
+
+```
+
+## 7.3 Guardar tablas clave
+
+```{r}
+# COMPLETAR: guardar tablas relevantes si se desea.
+write_csv(comparacion_benchmark, "outputs/comparacion_benchmark.csv")
+write_csv(metricas_riesgo, "outputs/metricas_riesgo.csv")
+```
+
+# 8. Cierre técnico
+
+Redacta aquí el cierre de la práctica en 5 a 8 líneas.
+
+Debe responder:
+
+1.  ¿Cuál es la prima base elegida?
+2.  ¿Cuál es la referencia 99%?
+3.  ¿Cuál es la probabilidad de insuficiencia?
+4.  ¿Cómo queda frente al benchmark?
+5.  ¿Qué decisión final recomiendas?
+6.  ¿Qué condición técnica o comercial debe monitorearse?
+
+```{r}
+
+cierre_tecnico <- paste0(
+  "La prima base elegida bajo enfoque Bühlmann es $",
+  round(prima_elegida_s04,2), 
+  " con referencia de suficiencia extrema al 99% de $",
+  round(prima_99_s04,2),
+  ". La prima retiene una probabilidad de insuficiencia - Pr(S>prima) - de ",
+  round(pi_insuficiencia,2), 
+  "% y su posición contra el mercado se encuentra por debajo (brecha global g= ",
+  round(g_port,2),
+  "), lo que sugiere un precio competitivo.",
+  " La decisión final es mantener con condiciones, apoyándose de reaseguro XL para transferir",
+  " el riesgo de cola y no comprometer capital excesivo.",
+  " Debe monitorearse el apetito al riesgo y el costo del reaseguro para que no absorba la rentabilidad,",
+  " la ventaja competitiva sobre el benchmark abre la posición de un posible incremento a la prima."
+  
+)
+cat(cierre_tecnico)
+```

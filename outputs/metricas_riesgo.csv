@@ -1,0 +1,7 @@
+indicador,valor,lectura
+E[S],51879.87,Prima pura - Valor esperado
+VaR95,190919.41,Máxima pérdida probable - No subaditiva
+VaR99,414372.13,Máxima pérdida probable - No subaditiva
+TVaR99,823175,Severidad promedio - Coherente
+PML,574196.88,Referencia RCS
+VaR99 / E[S],7.99,La pérdida agregada en la cola al 99% es 7.99 veces más costoso que la pérdida esperada media

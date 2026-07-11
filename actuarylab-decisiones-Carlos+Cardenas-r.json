@@ -1,0 +1,721 @@
+{
+  "s01": {
+    "pct_faltantes": {
+      "valor": 0.1669,
+      "justificacion": "Existe un 16.7% de datos faltantes que cuentan con sesgo sistemático de acuerdo al Test de Little y el ratio de percentil 99, muestra que dicho sesgo esta cargado en la cola derecha "
+    },
+    "sesgo_impacto_prima": {
+      "valor": 18982.528,
+      "subestimacion_media_pct": 0.3659,
+      "subestimacion_var_pct": 0.1995,
+      "justificacion": "Subestimación en la prima pura E[X] de 36.6% y de 19.9% para el VaR al 99%"
+    },
+    "limitacion_reaseguro": {
+      "valor": "Prima bruta de reaseguro — CNSF no publica estructura de tratados por celda",
+      "justificacion": "El análisis se propone bruto de reaseguro debido a las incosistencias de los datos y falta de variables confiables. Solo el 19.1% de las reclamaciones presenta indicios de participación y solo un 66.54% cumple con la aproximación de monto absorbido por reaseguro. Aproximar este monto incorporaria incertidumbre."
+    },
+    "grupos_entidad": {
+      "valor": "Sin agrupación, se considera cartera total",
+      "criterio": "Cobertura de causas — masa estadística suficiente",
+      "justificacion": "Se usa cartera total. Los estados con mayor indice de siniestralidad parece no contar con suficiente masa estadística a excepción de Ciudad de México bajo los criterios sugeridos. Colima como Campeche tiene poca representabilidad sobre las causas de siniestralidad. Considerar un conjunto regional podría agregar ruido a los resultado"
+    }
+  },
+  "s02": {
+    "dist_frecuencia": {
+      "valor": "Poisson-IG",
+      "justificacion": "La frecuencia presenta sobredispersión: 3.17. Se descarta inmediatamente Poisson. Distribución más plausible: Poisson-IG con AIC = 16889.62. Captura adecuadamente la heterogeneidad de la cartera."
+    },
+    "dist_severidad": {
+      "valor": "Paralogística",
+      "justificacion": "Curtosis post-ponderación: 133.91 > 20 + MEF creciente justifica la presencia de cola pesada. QQ-plot: subestimación para Lognormal y Gamma. Aunque Burr presentó un menor AIC, por criterio de parsimonia (2 parámetros vs 3) y su Alta Estabilidad comprobada mediante Jackknife, se elige Paralogística."
+    },
+    "advertencia_cola": {
+      "valor": true,
+      "justificacion": "Cola pesada confirmada por MEF creciente y curtosis post-ponderación alta. Distribución plausible y necesaria para cuantificar eventos extremos."
+    },
+    "factor_modificacion": {
+      "valor": 0.9034,
+      "justificacion": "Calculado sobre la distribución Paralogística (0.9034). Indica que la estructura de retención (deducible mediano y coaseguro) traslada ~9.7% del riesgo al asegurado, por lo que la aseguradora debe tarificar sobre el 90.3% de la severidad esperada neta E[(X-d)_+]."
+    },
+    "paso_regla_seleccion": {
+      "valor": 2,
+      "justificacion": "Curtosis exceso post-ponderación > 20 + MEF creciente"
+    }
+  },
+  "s03": {
+    "factor_tendencia": {
+      "valor": 1.149,
+      "justificacion": "Proyección de inflación médica para 2025 de WTW Global Medical Trends 2024 - Anuario LATAM Seguros: 14.9%. Proyección a un año. "
+    },
+    "costo_no_proyectar": {
+      "valor": 6761.2723,
+      "justificacion": "Costo de no proyectar (subestimación): 6,761.27. Pérdida del 14.9%."
+    },
+    "invarianza_escala": {
+      "valor": true,
+      "justificacion": "Reajuste de distribuciones demuestra la propiedad de invarianza de escala empiricamente. Para el análisis en S04 es suficientes utilizar los parámetros originales "
+    }
+  },
+  "s04": {
+    "prima_elegida": {
+      "valor": 103017.4216,
+      "justificacion": "Prima base elegida: 103017.42 - Teoria de Credibilidad (Bühlmann).E(S): 51879.87. Pr(S>prima) empirica: 1364% y RS: 0.25 evidencia alta volatilidad en la Cola de la distribución. Recargo de seguridad: 99%."
+    },
+    "prima_99": {
+      "valor": 414372.1317,
+      "justificacion": "Referencia de suficiencia extrema al 99%. No debe considerar como el precio comercial automático"
+    },
+    "enfoque": {
+      "valor": "Bühlmann - Reaseguro",
+      "justificacion": "Prima base elegida de acuerdo al enfoque de Bühlmann - cubre la volatilidad inherente más referencia de suficiencia extrema al 99% gestionada con reaseguro."
+    },
+    "recargo_seguridad": {
+      "valor": 0.9857,
+      "justificacion": "Recargo calculado sobre la prima base elegida: 99%. Donde recargo_seguridad = prima_elegida_s04 / ES_sim - 1."
+    },
+    "n_montecarlo": {
+      "valor": 439208,
+      "justificacion": "Número de simulaciones teóricas, Fishman (1996): 439208, ER(VaR) < 0.5%, IC 95%. Convergencia empírica: VaR muestra menor variabilidad en el error relativo, mientras que TVaR no converge de manera satisfactoria (limitación debido a la extrema pesadez de la cola en la distribución Paralogística). Se opta por utilizar 439208 simulaciones, logrando un equilibrio entre costo computacional y limitación de convergencia."
+    },
+    "pi_insuficiencia": {
+      "valor": 13.6436,
+      "justificacion": "Probabilidad de insuficiencia sobre prima base elegida: 13.64% (prima simulada bajo criterio de Bühlmann, calculada como Pr(S > prima)). Comparación de insuficiencia: Enfoque Wang: 24.51%, Referencia de suficiencia extrema al 99%: 1%. La prima elegida brinda un equilibrio entre costo e insuficiencia."
+    },
+    "cola": {
+      "valor": "reaseguro",
+      "justificacion": "La probabilidad de insuficiencia del 13.64%, combinada con el Ratio de Solvencia del 24.86%, evidencia que la volatilidad elevada de la distribución Paralogística no puede ser mitigada solo por el precio o el capital. Se opta por un reaseguro no proporcional (Stop Loss) para la transferencia de riesgo frente a desviaciones en los eventos catastróficos."
+    },
+    "capital_economico": {
+      "valor": 311354.7101,
+      "justificacion": "Diferencia entre la referencia extrema al 99% y la prima elegida: $311,354.7. Esta capa de cola será financiada mediante reaseguro XL, por lo que no se interpreta como precio comercial automático."
+    },
+    "limitacion_reaseguro": {
+      "valor": "Bruto - no neto",
+      "justificacion": "Reaseguro XL a nivel agregado sobre una aproximación de la pérdida agregada: loading × E[(S_mod - attachment)+]. Limitación: S_mod_aprox = factor_mod_agregado × S_sim  no equivale a simular la pérdida neta siniestro por siniestro. Loading: 10%. Attachment: 50080.03 balance costo-riesgo."
+    },
+    "frontera_eficiente": {
+      "valor": [
+        {
+          "loading_label": "Loading 10%",
+          "attachment": 574196.884,
+          "costo_reas": 2754.962,
+          "capital_residual": 335894.458,
+          "pi_residual": 27.716,
+          "Costo_XL_entre_Prima_neta": 5.774,
+          "lectura": "Retención alta - Riesgo de insolvencia severo. Reaseguro insuficiente."
+        },
+        {
+          "loading_label": "Loading 10%",
+          "attachment": 190919.407,
+          "costo_reas": 8519.862,
+          "capital_residual": 150949.986,
+          "pi_residual": 25.071,
+          "Costo_XL_entre_Prima_neta": 17.856,
+          "lectura": "Retención alta - Riesgo de insolvencia severo. Reaseguro insuficiente."
+        },
+        {
+          "loading_label": "Loading 10%",
+          "attachment": 127611.484,
+          "costo_reas": 12797.703,
+          "capital_residual": 91531.01,
+          "pi_residual": 23.295,
+          "Costo_XL_entre_Prima_neta": 26.821,
+          "lectura": "Balance intermedio - Reduce exposición pero mantiene probabilidad de pérdida."
+        },
+        {
+          "loading_label": "Loading 10%",
+          "attachment": 96018.683,
+          "costo_reas": 16574.434,
+          "capital_residual": 63371.601,
+          "pi_residual": 21.853,
+          "Costo_XL_entre_Prima_neta": 34.737,
+          "lectura": "Balance intermedio - Reduce exposición pero mantiene probabilidad de pérdida."
+        },
+        {
+          "loading_label": "Loading 10%",
+          "attachment": 75800.482,
+          "costo_reas": 20048.703,
+          "capital_residual": 46311.826,
+          "pi_residual": 20.638,
+          "Costo_XL_entre_Prima_neta": 42.018,
+          "lectura": "Balance intermedio - Reduce exposición pero mantiene probabilidad de pérdida."
+        },
+        {
+          "loading_label": "Loading 10%",
+          "attachment": 50080.029,
+          "costo_reas": 26437.45,
+          "capital_residual": 26399.325,
+          "pi_residual": 0,
+          "Costo_XL_entre_Prima_neta": 55.407,
+          "lectura": "Balance riesgo y costo - Elimina la insuficiencia de prima cediendo un costo razonable."
+        },
+        {
+          "loading_label": "Loading 10%",
+          "attachment": 21412.606,
+          "costo_reas": 38066.583,
+          "capital_residual": 8303.842,
+          "pi_residual": 0,
+          "Costo_XL_entre_Prima_neta": 79.779,
+          "lectura": "Protección costosa - Seguridad total pero comprime drásticamente el margen."
+        },
+        {
+          "loading_label": "Loading 10%",
+          "attachment": 4581.186,
+          "costo_reas": 48826.096,
+          "capital_residual": 1253.796,
+          "pi_residual": 0,
+          "Costo_XL_entre_Prima_neta": 102.329,
+          "lectura": "Reaseguro ineficiente - Costo XL absorbe la totalidad de la prima técnica."
+        }
+      ],
+      "sensibilidad_loading": [
+        {
+          "att_label": "P70",
+          "loading": 1.1,
+          "costo_reas": 26437.4497,
+          "pp_neta": 47714.7494,
+          "costo_sobre_prima_neta": 0.5541,
+          "capital_residual": 26399.3249,
+          "pi_residual": 0,
+          "lectura": "Costo alto — revisar apetito"
+        },
+        {
+          "att_label": "P70",
+          "loading": 1.2,
+          "costo_reas": 28840.8543,
+          "pp_neta": 47714.7494,
+          "costo_sobre_prima_neta": 0.6044,
+          "capital_residual": 26399.3249,
+          "pi_residual": 0,
+          "lectura": "Costo alto — revisar apetito"
+        },
+        {
+          "att_label": "P70",
+          "loading": 1.3,
+          "costo_reas": 31244.2588,
+          "pp_neta": 47714.7494,
+          "costo_sobre_prima_neta": 0.6548,
+          "capital_residual": 26399.3249,
+          "pi_residual": 0,
+          "lectura": "Costo alto — revisar apetito"
+        },
+        {
+          "att_label": "P70",
+          "loading": 1.5,
+          "costo_reas": 36051.0678,
+          "pp_neta": 47714.7494,
+          "costo_sobre_prima_neta": 0.7556,
+          "capital_residual": 26399.3249,
+          "pi_residual": 0,
+          "lectura": "Costo alto — revisar apetito"
+        }
+      ],
+      "justificacion": "La frontera eficiente se usa como diagnóstico costo-capital, no como decisión automática. Para evitar que el XL opere sobre capa de trabajo, se impone attachment >= VaR95%. Dentro de esa región se selecciona como referencia el punto con menor capital residual y, en empate, menor costo XL. Punto de referencia seleccionado: Attachment $50,080 MXN. El análisis de sensibilidad muestra que la transferencia de cola consume más del 55% de la prima neta bajo todos los escenarios de loading (clasificado como Costo alto — revisar apetito). La extrema volatilidad de la distribución Paralogística, justifica asumir este impacto en el margen operativo como una medida necesaria para colapsar la probabilidad de insuficiencia y blindar la solvencia extrema de la cartera."
+    },
+    "tabla_prima_recomendada": {
+      "capa_A_reconciliacion_agregada": [
+        {
+          "grupo_edad": "0-17 Infantil",
+          "sexo": "Femenino",
+          "peso_celda": 0.0138,
+          "prima_recomendada_base": 0.008,
+          "prima_total_99": 0.0321,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "0-17 Infantil",
+          "sexo": "Masculino",
+          "peso_celda": 0.0138,
+          "prima_recomendada_base": 0.006,
+          "prima_total_99": 0.0242,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "18-35 Adulto joven",
+          "sexo": "Femenino",
+          "peso_celda": 0.0138,
+          "prima_recomendada_base": 0.0004,
+          "prima_total_99": 0.0015,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "18-35 Adulto joven",
+          "sexo": "Masculino",
+          "peso_celda": 0.0138,
+          "prima_recomendada_base": 0.0003,
+          "prima_total_99": 0.0012,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "36-50 Adulto",
+          "sexo": "Femenino",
+          "peso_celda": 0.0138,
+          "prima_recomendada_base": 0.0003,
+          "prima_total_99": 0.0013,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "36-50 Adulto",
+          "sexo": "Masculino",
+          "peso_celda": 0.0138,
+          "prima_recomendada_base": 0.0003,
+          "prima_total_99": 0.0011,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "51-64 Adulto mayor",
+          "sexo": "Femenino",
+          "peso_celda": 0.0138,
+          "prima_recomendada_base": 0.0004,
+          "prima_total_99": 0.0015,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "51-64 Adulto mayor",
+          "sexo": "Masculino",
+          "peso_celda": 0.0138,
+          "prima_recomendada_base": 0.0003,
+          "prima_total_99": 0.0012,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "65+ Senior",
+          "sexo": "Femenino",
+          "peso_celda": 0.0138,
+          "prima_recomendada_base": 0.0008,
+          "prima_total_99": 0.0032,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "65+ Senior",
+          "sexo": "Masculino",
+          "peso_celda": 0.0138,
+          "prima_recomendada_base": 0.0005,
+          "prima_total_99": 0.0021,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        }
+      ],
+      "capa_B_comparabilidad_benchmark": [
+        {
+          "grupo_edad": "0-17 Infantil",
+          "sexo": "Femenino",
+          "asegurados": 178194,
+          "reclamaciones": 419,
+          "monto_X": 4700903.62,
+          "frecuencia": 0.0024,
+          "sev_media": 11219.3404,
+          "prima_pura": 26.3808,
+          "prima_pura_proy": 66.7431,
+          "costo_tecnico_observado": 4700903.62,
+          "costo_tecnico_proy": 11893223.7918,
+          "prima_base_benchmark": 52.3842,
+          "prima_99_benchmark": 210.7075,
+          "extraprima_99_benchmark": 158.3233,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "0-17 Infantil",
+          "sexo": "Masculino",
+          "asegurados": 236115,
+          "reclamaciones": 562,
+          "monto_X": 7588994.48,
+          "frecuencia": 0.0024,
+          "sev_media": 13503.5489,
+          "prima_pura": 32.1411,
+          "prima_pura_proy": 67.5613,
+          "costo_tecnico_observado": 7588994.48,
+          "costo_tecnico_proy": 15952247.6635,
+          "prima_base_benchmark": 63.8223,
+          "prima_99_benchmark": 256.7156,
+          "extraprima_99_benchmark": 192.8933,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "18-35 Adulto joven",
+          "sexo": "Femenino",
+          "asegurados": 3888902,
+          "reclamaciones": 1015,
+          "monto_X": 22615234.51,
+          "frecuencia": 0.0003,
+          "sev_media": 22281.0192,
+          "prima_pura": 5.8153,
+          "prima_pura_proy": 7.4084,
+          "costo_tecnico_observado": 22615234.51,
+          "costo_tecnico_proy": 28810554.0541,
+          "prima_base_benchmark": 11.5474,
+          "prima_99_benchmark": 46.4479,
+          "extraprima_99_benchmark": 34.9004,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "18-35 Adulto joven",
+          "sexo": "Masculino",
+          "asegurados": 4901350,
+          "reclamaciones": 1213,
+          "monto_X": 60293048.92,
+          "frecuencia": 0.0002,
+          "sev_media": 49705.7287,
+          "prima_pura": 12.3013,
+          "prima_pura_proy": 7.0247,
+          "costo_tecnico_observado": 60293048.92,
+          "costo_tecnico_proy": 34430740.9534,
+          "prima_base_benchmark": 24.4266,
+          "prima_99_benchmark": 98.2524,
+          "extraprima_99_benchmark": 73.8258,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "36-50 Adulto",
+          "sexo": "Femenino",
+          "asegurados": 4432213,
+          "reclamaciones": 970,
+          "monto_X": 30104760.71,
+          "frecuencia": 0.0002,
+          "sev_media": 31035.8358,
+          "prima_pura": 6.7923,
+          "prima_pura_proy": 6.2121,
+          "costo_tecnico_observado": 30104760.71,
+          "costo_tecnico_proy": 27533238.8498,
+          "prima_base_benchmark": 13.4873,
+          "prima_99_benchmark": 54.2508,
+          "extraprima_99_benchmark": 40.7635,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "36-50 Adulto",
+          "sexo": "Masculino",
+          "asegurados": 5342833,
+          "reclamaciones": 1173,
+          "monto_X": 53705071.78,
+          "frecuencia": 0.0002,
+          "sev_media": 45784.3749,
+          "prima_pura": 10.0518,
+          "prima_pura_proy": 6.2318,
+          "costo_tecnico_observado": 53705071.78,
+          "costo_tecnico_proy": 33295349.6606,
+          "prima_base_benchmark": 19.9598,
+          "prima_99_benchmark": 80.2852,
+          "extraprima_99_benchmark": 60.3254,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "51-64 Adulto mayor",
+          "sexo": "Femenino",
+          "asegurados": 3779341,
+          "reclamaciones": 956,
+          "monto_X": 23779390.54,
+          "frecuencia": 0.0003,
+          "sev_media": 24873.8395,
+          "prima_pura": 6.2919,
+          "prima_pura_proy": 7.18,
+          "costo_tecnico_observado": 23779390.54,
+          "costo_tecnico_proy": 27135851.8973,
+          "prima_base_benchmark": 12.4939,
+          "prima_99_benchmark": 50.2547,
+          "extraprima_99_benchmark": 37.7608,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "51-64 Adulto mayor",
+          "sexo": "Masculino",
+          "asegurados": 4650480,
+          "reclamaciones": 935,
+          "monto_X": 57988176.13,
+          "frecuencia": 0.0002,
+          "sev_media": 62019.4397,
+          "prima_pura": 12.4693,
+          "prima_pura_proy": 5.7069,
+          "costo_tecnico_observado": 57988176.13,
+          "costo_tecnico_proy": 26539771.4686,
+          "prima_base_benchmark": 24.7602,
+          "prima_99_benchmark": 99.594,
+          "extraprima_99_benchmark": 74.8339,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "65+ Senior",
+          "sexo": "Femenino",
+          "asegurados": 1795135,
+          "reclamaciones": 1118,
+          "monto_X": 37597842.28,
+          "frecuencia": 0.0006,
+          "sev_media": 33629.5548,
+          "prima_pura": 20.9443,
+          "prima_pura_proy": 17.6779,
+          "costo_tecnico_observado": 37597842.28,
+          "costo_tecnico_proy": 31734186.633,
+          "prima_base_benchmark": 41.5889,
+          "prima_99_benchmark": 167.2852,
+          "extraprima_99_benchmark": 125.6963,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "65+ Senior",
+          "sexo": "Masculino",
+          "asegurados": 2685589,
+          "reclamaciones": 859,
+          "monto_X": 42572252.73,
+          "frecuencia": 0.0003,
+          "sev_media": 49560.2476,
+          "prima_pura": 15.8521,
+          "prima_pura_proy": 9.079,
+          "costo_tecnico_observado": 42572252.73,
+          "costo_tecnico_proy": 24382528.0123,
+          "prima_base_benchmark": 31.4774,
+          "prima_99_benchmark": 126.6131,
+          "extraprima_99_benchmark": 95.1357,
+          "ratio_99_base_benchmark": 4.0224
+        }
+      ]
+    },
+    "escala_prima": {
+      "valor": "doble_capa_s04_s05",
+      "justificacion": "La S04 utiliza la prima agregada de cartera para evaluar la probabilidad de insuficiencia, la cola, el capital y el reaseguro. La Capa A se utiliza como reconciliación agregada de la prima global, mientras que la Capa B sirve como referencia comercial comparable contra el benchmark a nivel celda. La S05 evalúa la competitividad usando 'prima_base_benchmark' y 'prima_99_benchmark' contra 'benchmark_mid'; excluyendo métricas agregadas."
+    },
+    "decision_bajo_presion": {
+      "valor": "Firmar con condiciones",
+      "justificacion": "Limite técnico defendible: 0.9 - TVaR95/VaR99. Prob. insuficiencia bajo presión: 1.26. Costo de insuficiencia: 0.26 +pp. Reaseguro como mecanismo para curbir la cola."
+    },
+    "n_bootstrap": {
+      "n_interno": {
+        "valor": 20000,
+        "justificacion": "Número de simulaciones internas elegidas: 20000. Criterio empírico de acuerdo con Davison & Hinkley (1997): minimo donde el incremento de ancho de IC90% se estabiliza. Ningún n_interno cumple con la condición - elección conveniente de 20000 por costo computacional."
+      },
+      "B": {
+        "valor": 1000,
+        "justificacion": "Número de iteraciones de acuerdo con criterio teórico de Andrews & Buchinsky (2000): 29196 - imprácticamente grande. Convergencia empírica del VaR: 321. Elección de 1000 para equilibrio entre costo y convergencia. Al igual que las simulaciones Monte Carlo, el TVaR presenta problemas de convergencia debido a la distribución paralogística - limitación documentada"
+      }
+    },
+    "prima_recomendada": {
+      "enfoque": "Bühlmann - Cubre la varianza de la pérdida agregada",
+      "enfoque_agregado": [
+        {
+          "grupo_edad": "0-17 Infantil",
+          "prima_recomendada_base": 0.008,
+          "prima_total_99": 0.0321,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "0-17 Infantil",
+          "prima_recomendada_base": 0.006,
+          "prima_total_99": 0.0242,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "18-35 Adulto joven",
+          "prima_recomendada_base": 0.0004,
+          "prima_total_99": 0.0015,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "18-35 Adulto joven",
+          "prima_recomendada_base": 0.0003,
+          "prima_total_99": 0.0012,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "36-50 Adulto",
+          "prima_recomendada_base": 0.0003,
+          "prima_total_99": 0.0013,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "36-50 Adulto",
+          "prima_recomendada_base": 0.0003,
+          "prima_total_99": 0.0011,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "51-64 Adulto mayor",
+          "prima_recomendada_base": 0.0004,
+          "prima_total_99": 0.0015,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "51-64 Adulto mayor",
+          "prima_recomendada_base": 0.0003,
+          "prima_total_99": 0.0012,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "65+ Senior",
+          "prima_recomendada_base": 0.0008,
+          "prima_total_99": 0.0032,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        },
+        {
+          "grupo_edad": "65+ Senior",
+          "prima_recomendada_base": 0.0005,
+          "prima_total_99": 0.0021,
+          "prima_recomendada_base_agregada": 1420.3875,
+          "prima_total_99_agregada": 5713.2957
+        }
+      ],
+      "enfoque_benchmark": [
+        {
+          "grupo_edad": "0-17 Infantil",
+          "prima_base_benchmark": 52.3842,
+          "prima_99_benchmark": 210.7075,
+          "extraprima_99_benchmark": 158.3233,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "0-17 Infantil",
+          "prima_base_benchmark": 63.8223,
+          "prima_99_benchmark": 256.7156,
+          "extraprima_99_benchmark": 192.8933,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "18-35 Adulto joven",
+          "prima_base_benchmark": 11.5474,
+          "prima_99_benchmark": 46.4479,
+          "extraprima_99_benchmark": 34.9004,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "18-35 Adulto joven",
+          "prima_base_benchmark": 24.4266,
+          "prima_99_benchmark": 98.2524,
+          "extraprima_99_benchmark": 73.8258,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "36-50 Adulto",
+          "prima_base_benchmark": 13.4873,
+          "prima_99_benchmark": 54.2508,
+          "extraprima_99_benchmark": 40.7635,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "36-50 Adulto",
+          "prima_base_benchmark": 19.9598,
+          "prima_99_benchmark": 80.2852,
+          "extraprima_99_benchmark": 60.3254,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "51-64 Adulto mayor",
+          "prima_base_benchmark": 12.4939,
+          "prima_99_benchmark": 50.2547,
+          "extraprima_99_benchmark": 37.7608,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "51-64 Adulto mayor",
+          "prima_base_benchmark": 24.7602,
+          "prima_99_benchmark": 99.594,
+          "extraprima_99_benchmark": 74.8339,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "65+ Senior",
+          "prima_base_benchmark": 41.5889,
+          "prima_99_benchmark": 167.2852,
+          "extraprima_99_benchmark": 125.6963,
+          "ratio_99_base_benchmark": 4.0224
+        },
+        {
+          "grupo_edad": "65+ Senior",
+          "prima_base_benchmark": 31.4774,
+          "prima_99_benchmark": 126.6131,
+          "extraprima_99_benchmark": 95.1357,
+          "ratio_99_base_benchmark": 4.0224
+        }
+      ],
+      "prima_elegida_global": 103017.4216,
+      "ES_sim": 51879.8708,
+      "factor_base_s04": 1.9857,
+      "recargo_implicito_base": 0.9857,
+      "factor_99_s04": 7.9871,
+      "justificacion": "Capa A - Reconciliación agregada: Comprueba la suficiencia financiera de la cartera, no se interpreta como tarifa comercial individual. Capa B - Comparabilidad benchmark: utilizable comercial y regulatoriamente."
+    }
+  },
+  "s05": {
+    "IS_medio_proy": {
+      "valor": 0.0952,
+      "justificacion": "Indice de Severidad medio proyectado ponderado con el número de reclamaciones"
+    },
+    "CC": {
+      "valor": 7.99,
+      "justificacion": "Cobertura de cola - Var99/E(S). La pérdida extrema supera 8 veces la pérdida esperada"
+    },
+    "RS": {
+      "valor": 0.2486,
+      "justificacion": "Ratio de suficiencia - Prima bülhmann / VaR99. En proporción la prima cubre un 25% el extremo de la cola"
+    },
+    "g_port": {
+      "valor": -0.4583,
+      "justificacion": "Brecha global ponderada -g_port = -0.46. La tarifa propuesta es más competitiva que la referencia de mercado, por debajo del benchmark."
+    },
+    "celdas_sel_adversa": {
+      "valor": 10,
+      "justificacion": "Celdas clasificadas en selección adversa según cuadrante estratégico"
+    },
+    "benchmark": {
+      "valor": 175752.4726,
+      "justificacion": "Estructura tarifaria de referencia utilizada para contrastar la viabilidad comercial y regulatoria de la prima técnica"
+    },
+    "escala_benchmark": {
+      "valor": "benchmark_en_escala_comparable_por_asegurado_celda",
+      "justificacion": "La comparación contra benchmark_mid usa Capa B: prima_base_benchmark y prima_99_benchmark. No se usa Capa A."
+    },
+    "brecha_base": {
+      "valor": 0.39,
+      "justificacion": "Posición promedio de la prima comercial base (Capa B) frente al benchmark. Cuantifica el margen competitivo en la tarifa ordinaria."
+    },
+    "brecha_99": {
+      "valor": 4.5909,
+      "justificacion": "Posición promedio de la extraprima extrema frente al benchmark. Útil como límite superior de estrés, no interpretable como tarifa viable."
+    },
+    "decision_final": {
+      "valor": "Mantengo con condiciones; evaluar incremento - por debajo del benchmark",
+      "justificacion": "Suficiencia técnica: 86.36%. Los costos esperados en la cola son 1.96 veces más costosos que la máxima pérdida probable. La capa B sirve como referencia comparable por celda (asegurado) contra el mercado, el costo de mercado base es 123026.73. La gestión de cola indica que no es eficiente el uso de capital y se propone utilizar reaseguro stop loss a nivel agregado: Loading: 10%,  Attachment: 50080.03 genera balance costo-riesgo. La comparación de benchmark unitario contra la prima elegida (103017.42) bajo G=25%,30% y 40% muestra que se encuentra por debajo del benchmark. Decisión: Mantener con condiciones - evaluar posibles incrementos"
+    },
+    "sensibilidad_G": {
+      "valor": [
+        {
+          "escenario": "Optimista (G=25%)",
+          "G": 0.25,
+          "benchmark_agregado_G": 164035.6411,
+          "g_port_G": -0.4652,
+          "decision_G": "Mantengo con condiciones; evaluar incremento — por debajo del benchmark"
+        },
+        {
+          "escenario": "Central (G=30%)",
+          "G": 0.3,
+          "benchmark_agregado_G": 175752.4726,
+          "g_port_G": -0.5342,
+          "decision_G": "Mantengo con condiciones; evaluar incremento — por debajo del benchmark"
+        },
+        {
+          "escenario": "Conservador (G=40%)",
+          "G": 0.4,
+          "benchmark_agregado_G": 205044.5513,
+          "g_port_G": -0.6883,
+          "decision_G": "Mantengo con condiciones; evaluar incremento — por debajo del benchmark"
+        }
+      ],
+      "justificacion": " Análisis de elasticidad calculada de manera agregada frente a variaciones en el supuesto de gastos (G=25%,30%,40%). Valida que la tarifa mantiene competitividad incluso en escenarios agresivos."
+    }
+  }
+}
